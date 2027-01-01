@@ -4,7 +4,7 @@ Export Routes - API endpoints for generating and downloading reports
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from database import get_db
 from models import Scan, Device, Organization
@@ -12,6 +12,11 @@ from routes.auth import get_current_user
 from services.export_service import ExportService
 
 router = APIRouter()
+
+EXCEL_COLUMNS = [
+    "Scan ID", "Device", "OS Type", "Date", "Score", "Total", "Passed", "Failed",
+    "Critical", "High", "Medium", "Low", "Status",
+]
 
 
 @router.get("/exports/scans/csv")
@@ -25,6 +30,7 @@ def export_scans_csv(
     scans = (
         db.query(Scan)
         .join(Device)
+        .options(joinedload(Scan.device))
         .filter(Device.org_id == current_user.org_id)
         .order_by(Scan.created_at.desc())
         .limit(1000)  # Limit to prevent huge files
@@ -34,7 +40,7 @@ def export_scans_csv(
     # Format scan data
     scan_data = []
     for scan in scans:
-        device = db.query(Device).filter(Device.id == scan.device_id).first()
+        device = scan.device
         scan_data.append({
             'id': str(scan.id),
             'device': {'hostname': device.hostname if device else '', 'os_type': device.os_type if device else ''},
@@ -73,6 +79,7 @@ def export_scans_excel(
     scans = (
         db.query(Scan)
         .join(Device)
+        .options(joinedload(Scan.device))
         .filter(Device.org_id == current_user.org_id)
         .order_by(Scan.created_at.desc())
         .limit(1000)
@@ -82,7 +89,7 @@ def export_scans_excel(
     # Format scan data
     scan_data = []
     for scan in scans:
-        device = db.query(Device).filter(Device.id == scan.device_id).first()
+        device = scan.device
         scan_data.append({
             'Scan ID': str(scan.id)[:8],
             'Device': device.hostname if device else '',
@@ -100,7 +107,7 @@ def export_scans_excel(
         })
     
     # Generate Excel
-    excel_output = ExportService.generate_excel(scan_data, sheet_name="Compliance Scans")
+    excel_output = ExportService.generate_excel(scan_data, sheet_name="Compliance Scans", headers=EXCEL_COLUMNS)
     
     # Return as downloadable file
     filename = f"scans_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"

@@ -14,12 +14,14 @@ echo "📦 Working directory: $(pwd)"
 
 # Check if DATABASE_URL is set
 if [ -z "$DATABASE_URL" ]; then
-    echo "⚠️  WARNING: DATABASE_URL not set! Using SQLite fallback."
-    export DATABASE_URL="sqlite:////tmp/cis_audit.db"
+    echo "❌ DATABASE_URL is not set. Point it at a persistent PostgreSQL database."
+    exit 1
 fi
 
 # Extract database type
-if [[ $DATABASE_URL == sqlite* ]]; then
+if [[ $DATABASE_URL == sqlite*/tmp/* ]]; then
+    echo "🚨 Database: SQLite in /tmp. ALL DATA IS DELETED on every restart. Use PostgreSQL."
+elif [[ $DATABASE_URL == sqlite* ]]; then
     echo "💾 Database: SQLite (development mode)"
 elif [[ $DATABASE_URL == postgres* ]]; then
     echo "💾 Database: PostgreSQL (production mode)"

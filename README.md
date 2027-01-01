@@ -1,306 +1,119 @@
-# 🛡️ CIS Audit Dashboard
+# CIS Audit Dashboard
 
-Enterprise-grade security compliance platform for automated CIS benchmark auditing, real-time monitoring, and comprehensive reporting.
+Check Windows and Linux devices against CIS Benchmark settings, see what to fix first, and keep evidence for audits.
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.11-blue.svg)](https://python.org)
-[![React](https://img.shields.io/badge/react-18.2-blue.svg)](https://reactjs.org)
-[![FastAPI](https://img.shields.io/badge/fastapi-0.115-green.svg)](https://fastapi.tiangolo.com)
-[![Live Demo](https://img.shields.io/badge/demo-live-success.svg)](https://cis-audit-dashboard.vercel.app)
+A small scanner reads the security settings of a device and uploads the results. The dashboard shows every device of your organization, ranks the findings by severity, tracks the score over time, and maps the results to NIST CSF, ISO 27001, PCI DSS and SOC 2 controls.
 
----
+- Website: https://cis-audit-dashboard.vercel.app
+- API: https://cis-audit-api.onrender.com
 
-## 🌐 Live Deployment
+## What it does
 
-- **Frontend**: https://cis-audit-dashboard.vercel.app
-- **Backend API**: https://cis-audit-api.onrender.com
-- **Health Check**: https://cis-audit-api.onrender.com/health
+- **Scanner**: 25 checks on Windows and 19 on Linux. It only reads settings. A setting that it cannot read is reported as a warning, never as passed.
+- **Overview and findings**: what fails, how severe it is, on which devices, and how to fix it.
+- **Devices**: score, risk and scan history for each device.
+- **Compliance**: which framework controls the scan results support. This helps with an audit but does not replace one.
+- **Reports**: PDF reports, CSV and Excel exports.
+- **Teams**: separate organizations, with owner, admin, auditor and viewer roles.
+- **Optional**: email through Resend, Slack notifications, paid plans through Stripe.
 
----
-
-## 🚨 Quick Deployment Fix
-
-**Having database connection issues?** See our deployment guides:
-
-| Guide | Use Case | Time |
-|-------|----------|------|
-| [**MASTER_DEPLOYMENT_GUIDE.md**](MASTER_DEPLOYMENT_GUIDE.md) | Start here - Complete overview | 15 min |
-| [**STEP_BY_STEP_POSTGRESQL_FIX.md**](STEP_BY_STEP_POSTGRESQL_FIX.md) | Step-by-step PostgreSQL setup | 10 min |
-| [**CHECK_RENDER_SETUP.md**](CHECK_RENDER_SETUP.md) | Diagnose your current setup | 5 min |
-| [**PERMANENT_POSTGRESQL_SETUP.md**](PERMANENT_POSTGRESQL_SETUP.md) | Detailed PostgreSQL guide | 15 min |
-
-**Most common issue**: DATABASE_URL has incomplete hostname (missing `.render.com` domain suffix)
-
----
-
-## 📋 Overview
-
-CIS Audit Dashboard automates CIS (Center for Internet Security) benchmark auditing for Windows and Linux systems. Built with modern technologies, it provides real-time security posture monitoring, automated scanning, and executive-ready reporting.
-
-### Key Features
-
-- **Automated Security Scanning** - One-click scanner deployment
-- **Real-time Monitoring** - Live compliance status tracking
-- **Multi-tenant Architecture** - Organization-based isolation with RBAC
-- **Comprehensive Reporting** - Executive, technical, compliance, and risk reports
-- **Enterprise Security** - JWT authentication, CSRF protection, rate limiting
-- **Free Tier Ready** - Optimized for Render + Vercel free tiers
-
----
-
-## 🏗️ Project Structure
+## Project layout
 
 ```
-cis-audit-dashboard/
-├── frontend/          # React + Vite frontend application
-├── backend/           # FastAPI backend API
-│   ├── agent/         # Security scanner agent
-│   ├── config/        # Configuration files (render.yaml, docker-compose, etc.)
-│   └── docs/          # Documentation files
-├── README.md          # This file
-└── render.yaml        # Render deployment configuration
+frontend/             React website (Vite, Tailwind CSS)
+backend/              FastAPI server
+  routes/             API endpoints
+  services/           Business logic
+  agent/              The scanner
+  config/             docker-compose.yml for running everything locally
+  tests/
+render.yaml           Backend deployment
+.github/workflows/    Tests, and a ping that keeps the free server awake
 ```
 
----
+## Run it locally
 
-## 🚀 Quick Start
+With Docker:
 
-### Prerequisites
-
-- **Python 3.11+** (backend)
-- **Node.js 20+** (frontend)
-- **PostgreSQL 15+** (production) or SQLite (development)
-
-### Local Development
-
-#### 1. Clone Repository
 ```bash
-git clone https://github.com/sumit-prajapat/cis-audit-dashboard.git
-cd cis-audit-dashboard
+cd backend/config
+docker compose up --build
 ```
 
-#### 2. Backend Setup
+Open http://localhost:3000.
+
+Without Docker you need Python 3.11 and Node.js 20.19 or later.
+
 ```bash
+# Backend, on http://localhost:8000 (API docs at /api/docs)
 cd backend
-
-# Create virtual environment
 python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-
-# Install dependencies
+source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
+cp .env.example .env            # then set the values below
+uvicorn main:app --reload
 
-# Configure environment
-cp .env.example .env
-# Edit .env with your settings
-
-# Run migrations
-alembic upgrade head
-
-# Start backend
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
-```
-
-Backend: `http://localhost:8000`  
-API Docs: `http://localhost:8000/api/docs`
-
-#### 3. Frontend Setup
-```bash
-cd ../frontend
-
-# Install dependencies
+# Website, on http://localhost:5173
+cd frontend
 npm install
-
-# Configure environment
-cp .env.example .env
-# Edit .env to point to backend
-
-# Start frontend
 npm run dev
 ```
 
-Frontend: `http://localhost:5173`
+For local development, set these in `backend/.env`:
 
----
-
-## 🌐 Production Deployment
-
-### Backend (Render)
-
-1. Create PostgreSQL database on Render
-2. Deploy web service:
-   - **Root Directory:** `backend`
-   - **Build Command:** `pip install -r requirements.txt`
-   - **Start Command:** `bash start_server.sh`
-3. Set environment variables (see `backend/.env.example`)
-
-### Frontend (Vercel)
-
-1. Connect GitHub repository
-2. **Root Directory:** `frontend`
-3. **Build Command:** `npm run build`
-4. **Environment Variable:** `VITE_API_URL=<your-backend-url>`
-
-**📚 Full deployment guide:** `backend/docs/PRODUCTION_DEPLOYMENT.md`
-
----
-
-## ✨ Key Technologies
-
-### Frontend
-- React 18.2 + Vite 5.4
-- TailwindCSS
-- Axios
-- React Router
-
-### Backend
-- FastAPI 0.115
-- SQLAlchemy ORM
-- PostgreSQL / SQLite
-- Alembic migrations
-- JWT authentication
-
-### Scanner Agent
-- Python 3.11+
-- Windows & Linux support
-- PyInstaller (executable packaging)
-
----
-
-## 📊 Features
-
-### Security Scanning
-- 18+ automated security checks
-- Password policies
-- Firewall configuration
-- Encryption status
-- System updates
-- File permissions
-
-### Dashboards
-- Executive Dashboard
-- Security Operations
-- Compliance Dashboard
-- Asset Dashboard
-- Risk Dashboard
-
-### Reporting
-- PDF export
-- Excel export
-- CSV export
-- Scheduled reports
-- Custom branding
-
-### Multi-tenancy
-- Organization isolation
-- Role-based access control (Owner, Admin, Member, Read-only)
-- Team collaboration
-- Audit logging
-
----
-
-## 🔒 Security
-
-- JWT-based authentication
-- CSRF protection
-- Rate limiting
-- Bcrypt password hashing
-- SQL injection protection
-- XSS protection
-- HTTPS enforcement
-
----
-
-## 📖 Documentation
-
-- **Quick Start:** `backend/docs/QUICK_START.md`
-- **Production Deployment:** `backend/docs/PRODUCTION_DEPLOYMENT.md`
-- **User Guide:** `backend/docs/USER_GUIDE.md`
-- **Demo Checklist:** `backend/docs/DEMO_CHECKLIST.md`
-- **API Documentation:** `http://localhost:8000/api/docs` (when running)
-
----
-
-## 🧪 Testing
-
-### Backend Tests
-```bash
-cd backend
-pytest
+```
+APP_ENV=development
+DATABASE_URL=sqlite:///./cis_audit.db
+FRONTEND_URL=http://localhost:5173
+COOKIE_SECURE=false
 ```
 
-### Frontend Tests
+In development, password reset and invitation links are shown on the page, so you do not need email.
+
+## Scan a device
+
+Open **Scan a device** in the dashboard and follow the steps. You download the scanner, create a token, and run the scanner as administrator. The token can only upload scans and expires after 24 hours.
+
+To run the scanner from source or on a schedule:
+
 ```bash
-cd frontend
-npm test
+cd backend/agent
+pip install -r requirements.txt
+CIS_TOKEN=<token> python scanner.py --api-url https://cis-audit-api.onrender.com
 ```
 
----
+After changing anything in `backend/agent`, build the Windows program again on a Windows computer with `python build_launcher.py`, and copy it to `backend/downloads/`.
 
-## 🤝 Contributing
+## Deploy
 
-1. Fork the repository
-2. Create feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit changes (`git commit -m 'Add amazing feature'`)
-4. Push to branch (`git push origin feature/amazing-feature`)
-5. Open Pull Request
+### Backend on Render
 
----
+Create a service from `render.yaml` and set these variables:
 
-## 📄 License
+| Variable | Required | Notes |
+|---|---|---|
+| `DATABASE_URL` | Yes | A persistent PostgreSQL database. SQLite in `/tmp` loses every account and scan whenever Render restarts the service. |
+| `SECRET_KEY` | Yes | Create one with `python backend/generate_secret.py`. The server does not start without it. |
+| `FRONTEND_URL` | Yes | Address of the website. Used in emails. |
+| `ALLOWED_ORIGINS` | Yes | The same address, for CORS. |
+| `RESEND_API_KEY`, `FROM_EMAIL` | For email | Without them, password reset emails are not sent. |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_*` | For paid plans | Setting the Stripe key also switches device limits on. |
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+All settings are described in `backend/.env.example`.
 
----
+`https://<your-api>/health/ready` answers with `"storage": "persistent"` when the database keeps its data.
 
-## 👨‍💻 Author
+### Website on Vercel
 
-**Sumit Prajapat**
-- GitHub: [@sumit-prajapat](https://github.com/sumit-prajapat)
-- Email: mk131iasus@gmail.com
+Set the root directory to `frontend`. The API address comes from `frontend/.env.production`. `frontend/vercel.json` must stay: without its rewrite rule, every address except the home page returns 404.
 
----
+## Tests
 
-## 🙏 Acknowledgments
+```bash
+cd backend && pytest            # add TEST_DATABASE_URL=postgresql://... to use PostgreSQL
+cd frontend && npm run build
+```
 
-- [CIS Benchmarks](https://www.cisecurity.org/cis-benchmarks/)
-- [FastAPI](https://fastapi.tiangolo.com/)
-- [React](https://react.dev/)
-- [TailwindCSS](https://tailwindcss.com/)
+## Author
 
----
-
-## 📈 Project Status
-
-**Version:** 3.0.0  
-**Status:** ✅ Production Ready  
-**Last Updated:** October 19, 2026
-
-### Recent Updates
-- ✅ Comprehensive database handling with NullPool for serverless
-- ✅ Bulletproof startup script with health checks
-- ✅ Production-grade error handling and logging
-- ✅ Clean project structure and organization
-- ✅ Complete deployment documentation
-
----
-
-## 🗺️ Roadmap
-
-- [ ] Mobile app (iOS/Android)
-- [ ] SIEM integration (Splunk, ELK)
-- [ ] ML-based anomaly detection
-- [ ] Custom compliance frameworks
-- [ ] Automated remediation
-- [ ] SSO integration (SAML, OAuth2)
-- [ ] Container scanning (Docker, Kubernetes)
-
----
-
-<div align="center">
-
-**[⬆ Back to top](#-cis-audit-dashboard)**
-
-Made with ❤️ for enterprise security teams
-
-</div>
+[Sumit Prajapat](https://github.com/sumit-prajapat)

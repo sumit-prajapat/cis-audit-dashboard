@@ -1,77 +1,58 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Search, X } from 'lucide-react'
+import { Dialog } from './ui'
 
-export default function CommandPalette({ open, onClose, commands = [] }) {
-  const navigate = useNavigate()
+/** Ctrl+K or Cmd+K: jump to a page by typing part of its name. */
+export default function CommandPalette({ pages }) {
+  const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState(0)
+  const navigate = useNavigate()
+  const matches = pages.filter(page => page.label.toLowerCase().includes(query.trim().toLowerCase()))
 
   useEffect(() => {
-    if (open) setQuery('')
-  }, [open])
-
-  useEffect(() => {
-    function onKey(e) {
-      if (e.key === 'Escape') onClose()
+    const onKey = event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setQuery('')
+        setSelected(0)
+        setOpen(current => !current)
+      }
     }
-    if (open) window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  }, [])
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return commands
-    return commands.filter(cmd =>
-      `${cmd.label} ${cmd.group} ${cmd.keywords || ''}`.toLowerCase().includes(q)
-    )
-  }, [commands, query])
+  const go = page => {
+    if (!page) return
+    setOpen(false)
+    navigate(page.to)
+  }
 
-  if (!open) return null
-
-  function run(cmd) {
-    if (cmd.to) navigate(cmd.to)
-    if (cmd.action) cmd.action()
-    onClose()
+  const onKeyDown = event => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
+    if (step && matches.length) {
+      event.preventDefault()
+      setSelected(index => (index + step + matches.length) % matches.length)
+    }
+    if (event.key === 'Enter') go(matches[selected])
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start justify-center pt-[12vh] px-4">
-      <div className="w-full max-w-2xl rounded-xl border border-white/10 bg-[#0b1220]/95 shadow-2xl overflow-hidden">
-        <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3">
-          <Search size={18} className="text-cyan-300" />
-          <input
-            autoFocus
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            placeholder="Search dashboards, assets, scans, reports..."
-            className="flex-1 bg-transparent outline-none text-sm text-slate-100 placeholder:text-slate-500"
-          />
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-200">
-            <X size={18} />
-          </button>
-        </div>
-        <div className="max-h-[420px] overflow-y-auto p-2">
-          {filtered.map(cmd => (
-            <button
-              key={`${cmd.group}-${cmd.label}`}
-              onClick={() => run(cmd)}
-              className="w-full flex items-center gap-3 rounded-lg px-3 py-3 text-left hover:bg-white/[0.06] transition-colors"
-            >
-              <div className="h-9 w-9 rounded-lg border border-white/10 bg-white/[0.04] flex items-center justify-center text-cyan-300">
-                <cmd.icon size={17} />
-              </div>
-              <div className="flex-1">
-                <div className="text-sm text-slate-100">{cmd.label}</div>
-                <div className="text-xs text-slate-500">{cmd.group}</div>
-              </div>
-              {cmd.shortcut && <div className="font-mono text-[10px] text-slate-500">{cmd.shortcut}</div>}
-            </button>
-          ))}
-          {filtered.length === 0 && (
-            <div className="px-4 py-10 text-center text-sm text-slate-500">No command found</div>
-          )}
-        </div>
-      </div>
-    </div>
+    <Dialog open={open} onClose={() => setOpen(false)} title="Go to page" className="max-w-md">
+      <input autoFocus className="input" placeholder="Type a page name" value={query} onKeyDown={onKeyDown}
+        role="combobox" aria-expanded="true" aria-controls="palette-list" aria-label="Page name"
+        aria-activedescendant={matches[selected] && `palette-${selected}`}
+        onChange={event => { setQuery(event.target.value); setSelected(0) }} />
+      <ul id="palette-list" role="listbox" aria-label="Pages" className="mt-3 max-h-72 overflow-y-auto">
+        {matches.map((page, index) => (
+          <li key={page.to} id={`palette-${index}`} role="option" aria-selected={index === selected} onClick={() => go(page)}
+            className={`flex cursor-pointer items-center gap-3 rounded-md px-3 py-2.5 ${index === selected ? 'bg-accent/15' : 'hover:bg-sunken'}`}>
+            <page.icon size={17} className="text-soft" aria-hidden />{page.label}
+          </li>
+        ))}
+      </ul>
+      {!matches.length && <p className="px-3 py-2 text-soft">No page matches "{query}".</p>}
+    </Dialog>
   )
 }

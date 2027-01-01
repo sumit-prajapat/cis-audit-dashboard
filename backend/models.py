@@ -325,6 +325,14 @@ class Scan(Base):
         return self.created_at
 
     @property
+    def hostname(self):
+        return self.device.hostname if self.device else None
+
+    @property
+    def os_type(self):
+        return self.device.os_type if self.device else None
+
+    @property
     def results(self):
         return self.checks
 

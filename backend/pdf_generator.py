@@ -1,486 +1,239 @@
 """
-CIS Audit Dashboard — Professional PDF Report Generator
-Uses ReportLab Platypus for structured, multi-page reports
+PDF report for a single scan.
+
+Designed to be printed and attached to audit evidence: white pages, dark text, and
+status shown in words as well as colour.
 """
-
-from reportlab.lib.pagesizes import A4
-from reportlab.lib import colors
-from reportlab.lib.units import mm
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
-from reportlab.platypus import (
-    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
-    HRFlowable, PageBreak, KeepTogether
-)
-from reportlab.pdfgen import canvas
-from reportlab.platypus.flowables import Flowable
+from datetime import datetime, timezone
 from io import BytesIO
-from datetime import datetime
-import math
+from types import SimpleNamespace
+from xml.sax.saxutils import escape
 
-# ── Color Palette ────────────────────────────────────────────────────────────
-BG_DARK    = colors.HexColor('#0a0e1a')
-SURFACE    = colors.HexColor('#111827')
-CARD       = colors.HexColor('#1a2235')
-BORDER     = colors.HexColor('#1e2d45')
-ACCENT     = colors.HexColor('#00ff88')
-CYAN       = colors.HexColor('#00d4ff')
-RED        = colors.HexColor('#ff4566')
-YELLOW     = colors.HexColor('#ffc940')
-MUTED      = colors.HexColor('#4a6080')
-TEXT       = colors.HexColor('#e2e8f0')
-WHITE      = colors.white
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_RIGHT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus.flowables import Flowable
 
-SEVERITY_COLORS = {
-    'critical': colors.HexColor('#ff4566'),
-    'high':     colors.HexColor('#ff6b80'),
-    'medium':   colors.HexColor('#ffc940'),
-    'low':      colors.HexColor('#00ff88'),
-    'info':     colors.HexColor('#00d4ff'),
+INK = colors.HexColor("#14232B")
+MUTED = colors.HexColor("#55666F")
+RULE = colors.HexColor("#D5DDE1")
+SHADE = colors.HexColor("#F1F4F6")
+ACCENT = colors.HexColor("#0E5E7E")
+
+STATUS = {
+    "PASS": ("Pass", colors.HexColor("#1B7A4B")),
+    "FAIL": ("Fail", colors.HexColor("#B3261E")),
+    "WARN": ("Warning", colors.HexColor("#8A5A00")),
+    "SKIP": ("Skipped", MUTED),
 }
+SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"]
 
-STATUS_COLORS = {
-    'PASS': colors.HexColor('#00ff88'),
-    'FAIL': colors.HexColor('#ff4566'),
-    'WARN': colors.HexColor('#ffc940'),
-    'SKIP': colors.HexColor('#4a6080'),
-}
+MARGIN = 20 * mm
+WIDTH = A4[0] - 2 * MARGIN
 
-# ── Score Ring Flowable ───────────────────────────────────────────────────────
-class ScoreRing(Flowable):
-    """Draws an SVG-style circular compliance score gauge."""
 
-    def __init__(self, score, size=110):
-        Flowable.__init__(self)
-        self.score = score
-        self.size = size
-        self.width = size
-        self.height = size
+def _pdf_text(value) -> str:
+    """Escape markup and swap characters that the built-in Helvetica font cannot draw."""
+    text = str(value or "").replace("→", ">").replace("≤", "<=").replace("≥", ">=")
+    return escape(text.strip().encode("cp1252", "replace").decode("cp1252")).replace("\n", "<br/>")
+
+
+def _style(size=9, color=INK, bold=False, **extra) -> ParagraphStyle:
+    return ParagraphStyle(
+        "s", fontName="Helvetica-Bold" if bold else "Helvetica", fontSize=size,
+        leading=extra.pop("leading", size * 1.4), textColor=color, **extra,
+    )
+
+
+TITLE = _style(22, bold=True)
+HEADING = _style(13, bold=True, spaceBefore=16, spaceAfter=6, keepWithNext=True)
+BODY = _style(9.5)
+SMALL = _style(8)
+SMALL_BOLD = _style(8, bold=True)
+SMALL_MUTED = _style(8, MUTED)
+CHECK_TITLE = _style(10, bold=True)
+
+
+def _severity_rank(result) -> int:
+    severity = result.severity.lower()
+    return SEVERITY_ORDER.index(severity) if severity in SEVERITY_ORDER else len(SEVERITY_ORDER)
+
+
+class ResultBar(Flowable):
+    """One horizontal bar split into passed, failed, warning and skipped checks."""
+
+    def __init__(self, counts, height=9):
+        super().__init__()
+        self.parts = [(STATUS[status][1], count) for status, count in counts.items() if count]
+        self.width, self.height = WIDTH, height
 
     def draw(self):
-        c = self.canv
-        cx = self.size / 2
-        cy = self.size / 2
-        r = self.size * 0.38
-        lw = self.size * 0.08
-
-        score = min(max(self.score, 0), 100)
-        color = ACCENT if score >= 80 else YELLOW if score >= 60 else RED
-
-        # Background circle
-        c.setStrokeColor(BORDER)
-        c.setLineWidth(lw)
-        c.circle(cx, cy, r, stroke=1, fill=0)
-
-        # Score arc
-        if score > 0:
-            c.setStrokeColor(color)
-            c.setLineWidth(lw)
-            start_angle = 90
-            sweep = -360 * (score / 100)
-            end_angle = start_angle + sweep
-            c.arc(cx - r, cy - r, cx + r, cy + r,
-                  startAng=start_angle, extent=sweep)
-
-        # Score text
-        c.setFillColor(color)
-        c.setFont("Helvetica-Bold", self.size * 0.18)
-        label = f"{int(round(score))}%"
-        c.drawCentredString(cx, cy + self.size * 0.04, label)
-
-        # Sub label
-        c.setFillColor(MUTED)
-        c.setFont("Helvetica", self.size * 0.08)
-        c.drawCentredString(cx, cy - self.size * 0.12, "COMPLIANCE")
+        total = sum(count for _, count in self.parts)
+        gap = 1.5
+        usable = self.width - gap * (len(self.parts) - 1)
+        x = 0
+        for color, count in self.parts:
+            part = usable * count / total
+            self.canv.setFillColor(color)
+            self.canv.rect(x, 0, part, self.height, fill=1, stroke=0)
+            x += part + gap
 
 
-# ── Page Template ─────────────────────────────────────────────────────────────
-def make_page_template(canvas, doc, scan, device):
-    """Header and footer drawn on every page."""
-    w, h = A4
+def _summary(scan, results) -> list:
+    counts = {status: sum(1 for r in results if r.status == status) for status in STATUS}
+    score = f"{round(scan.score)}%" if counts["PASS"] + counts["FAIL"] + counts["WARN"] else "Not scored"
 
-    # Top bar
-    canvas.setFillColor(SURFACE)
-    canvas.rect(0, h - 36, w, 36, fill=1, stroke=0)
-
-    # Logo text
-    canvas.setFillColor(ACCENT)
-    canvas.setFont("Helvetica-Bold", 10)
-    canvas.drawString(20, h - 22, "CIS AUDIT DASHBOARD")
-
-    # Hostname
-    canvas.setFillColor(MUTED)
-    canvas.setFont("Helvetica", 8)
-    hostname = device.hostname if device else "Unknown"
-    canvas.drawRightString(w - 20, h - 22, f"Device: {hostname}")
-
-    # Footer
-    canvas.setFillColor(SURFACE)
-    canvas.rect(0, 0, w, 28, fill=1, stroke=0)
-    canvas.setFillColor(MUTED)
-    canvas.setFont("Helvetica", 7)
-    canvas.drawString(20, 10, f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')}  ·  CIS Benchmark Compliance Report")
-    canvas.drawRightString(w - 20, 10, f"Page {doc.page}")
-
-    canvas.restoreState()
-
-
-# ── Style Definitions ─────────────────────────────────────────────────────────
-def build_styles():
-    styles = getSampleStyleSheet()
-
-    styles.add(ParagraphStyle(
-        'ReportTitle',
-        fontName='Helvetica-Bold',
-        fontSize=28,
-        textColor=TEXT,
-        alignment=TA_CENTER,
-        spaceAfter=6,
-    ))
-    styles.add(ParagraphStyle(
-        'ReportSubtitle',
-        fontName='Helvetica',
-        fontSize=12,
-        textColor=MUTED,
-        alignment=TA_CENTER,
-        spaceAfter=4,
-    ))
-    styles.add(ParagraphStyle(
-        'SectionHeader',
-        fontName='Helvetica-Bold',
-        fontSize=11,
-        textColor=ACCENT,
-        spaceBefore=14,
-        spaceAfter=6,
-        leftIndent=0,
-    ))
-    styles.add(ParagraphStyle(
-        'CheckTitle',
-        fontName='Helvetica-Bold',
-        fontSize=9,
-        textColor=TEXT,
-        spaceAfter=2,
-    ))
-    styles.add(ParagraphStyle(
-        'CheckBody',
-        fontName='Helvetica',
-        fontSize=8,
-        textColor=MUTED,
-        spaceAfter=2,
-        leftIndent=10,
-    ))
-    styles.add(ParagraphStyle(
-        'Remediation',
-        fontName='Helvetica-Oblique',
-        fontSize=8,
-        textColor=CYAN,
-        spaceAfter=4,
-        leftIndent=10,
-    ))
-    styles.add(ParagraphStyle(
-        'MetaLabel',
-        fontName='Helvetica-Bold',
-        fontSize=8,
-        textColor=MUTED,
-    ))
-    styles.add(ParagraphStyle(
-        'MetaValue',
-        fontName='Helvetica',
-        fontSize=9,
-        textColor=TEXT,
-    ))
-    return styles
+    cells = [
+        [Paragraph(score, _style(26, bold=True, leading=30)), Paragraph("Compliance score", SMALL_MUTED)]
+    ] + [
+        [
+            Paragraph(str(count), _style(18, STATUS[status][1], bold=True, leading=30)),
+            Paragraph(label, SMALL_MUTED),
+        ]
+        for (status, count), label in zip(counts.items(), ("Passed", "Failed", "Warnings", "Skipped"))
+    ]
+    figures = Table([cells], colWidths=[WIDTH * 0.32] + [WIDTH * 0.17] * 4)
+    figures.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    story = [figures]
+    if results:
+        story.append(ResultBar(counts))
+    story += [
+        Spacer(1, 6),
+        Paragraph(
+            "The score is the share of passed checks. Skipped checks are left out because they "
+            "could not be assessed on this device.", SMALL_MUTED,
+        ),
+    ]
+    return story
 
 
-# ── Main Generator ────────────────────────────────────────────────────────────
-def generate_pdf_report(scan, device, results) -> bytes:
-    """
-    Generate a complete CIS compliance PDF report.
-
-    Args:
-        scan    : Scan ORM object  (score, total_checks, passed, failed, warnings, scanned_at)
-        device  : Device ORM object (hostname, os_type, os_version, ip_address)
-        results : list of CheckResult ORM objects
-
-    Returns:
-        bytes of the PDF
-    """
-    buf = BytesIO()
-    doc = SimpleDocTemplate(
-        buf,
-        pagesize=A4,
-        leftMargin=20 * mm,
-        rightMargin=20 * mm,
-        topMargin=22 * mm,
-        bottomMargin=18 * mm,
-        title=f"CIS Audit Report — {device.hostname if device else 'Unknown'}",
-        author="CIS Audit Dashboard",
+def _device_table(scan, device) -> Table:
+    system = " ".join(part for part in ((device.os_type or "").capitalize(), device.os_version) if part)
+    rows = [
+        ("Device", device.hostname),
+        ("Operating system", system),
+        ("IP address", device.ip_address),
+        ("Scanned", f"{scan.scanned_at:%d %B %Y, %H:%M} UTC" if scan.scanned_at else None),
+        ("Scan ID", scan.id),
+    ]
+    table = Table(
+        [[Paragraph(label, SMALL_MUTED), Paragraph(_pdf_text(value) or "Not reported", BODY)] for label, value in rows],
+        colWidths=[WIDTH * 0.22, WIDTH * 0.78],
     )
-
-    styles = build_styles()
-    story  = []
-    W = A4[0] - 40 * mm  # usable width
-
-    # ── COVER ──────────────────────────────────────────────────────────────
-    story.append(Spacer(1, 18 * mm))
-
-    # Dark cover banner
-    banner_data = [[
-        Paragraph("CIS BENCHMARK", ParagraphStyle(
-            'BannerTop', fontName='Helvetica', fontSize=11,
-            textColor=MUTED, alignment=TA_CENTER)),
-        '',
-    ], [
-        Paragraph("Compliance Audit Report", ParagraphStyle(
-            'BannerTitle', fontName='Helvetica-Bold', fontSize=22,
-            textColor=TEXT, alignment=TA_CENTER)),
-        '',
-    ]]
-    banner = Table([[Paragraph(
-        "CIS BENCHMARK<br/><font size=22><b>Compliance Audit Report</b></font>",
-        ParagraphStyle('Banner', fontName='Helvetica-Bold', fontSize=11,
-                       textColor=TEXT, alignment=TA_CENTER, leading=32)
-    )]], colWidths=[W])
-    banner.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, -1), SURFACE),
-        ('ROUNDEDCORNERS', [8]),
-        ('TOPPADDING',    (0, 0), (-1, -1), 18),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 18),
+    table.setStyle(TableStyle([
+        ("LINEBELOW", (0, 0), (-1, -1), 0.5, RULE),
+        ("LINEABOVE", (0, 0), (-1, 0), 0.5, RULE),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]))
-    story.append(banner)
-    story.append(Spacer(1, 8 * mm))
+    return table
 
-    # Score ring + meta side by side
-    score_ring = ScoreRing(scan.score if scan else 0, size=110)
 
-    score_color = ACCENT if (scan and scan.score >= 80) else \
-                  YELLOW if (scan and scan.score >= 60) else RED
-
-    hostname   = device.hostname   if device else 'Unknown'
-    os_type    = (device.os_type   if device else 'Unknown').upper()
-    os_version = device.os_version if device else 'Unknown'
-    ip_address = device.ip_address if device else 'Unknown'
-    scan_date  = scan.scanned_at.strftime('%Y-%m-%d %H:%M') if scan else 'Unknown'
-    scan_id    = f"#{scan.id}" if scan else 'N/A'
-
-    meta_items = [
-        ("Hostname",   hostname),
-        ("OS",         f"{os_type} {os_version}"),
-        ("IP Address", ip_address),
-        ("Scan Date",  scan_date),
-        ("Scan ID",    scan_id),
+def _finding(result) -> KeepTogether:
+    """A failed or warning check with what was found and how to fix it."""
+    label, color = STATUS[result.status]
+    parts = [
+        Paragraph(result.title, CHECK_TITLE),
+        Paragraph(f"{result.check_id}, {result.severity.lower()} severity", SMALL_MUTED),
     ]
-    meta_para = []
-    for label, value in meta_items:
-        meta_para.append(Paragraph(
-            f'<font color="#4a6080"><b>{label}:</b></font>  '
-            f'<font color="#e2e8f0">{value}</font>',
-            ParagraphStyle('Meta', fontName='Helvetica', fontSize=9, leading=15,
-                           textColor=TEXT)
-        ))
+    if result.actual_value:
+        parts.append(Paragraph(f"<b>Found:</b> {result.actual_value}", BODY))
+    if result.expected_value:
+        parts.append(Paragraph(f"<b>Expected:</b> {result.expected_value}", BODY))
+    if result.remediation:
+        parts.append(Paragraph(f"<b>How to fix:</b> {result.remediation}", BODY))
 
-    cover_table = Table(
-        [[score_ring, meta_para]],
-        colWidths=[W * 0.38, W * 0.62],
-    )
-    cover_table.setStyle(TableStyle([
-        ('VALIGN',        (0, 0), (-1, -1), 'MIDDLE'),
-        ('BACKGROUND',    (0, 0), (-1, -1), CARD),
-        ('ROUNDEDCORNERS',[8]),
-        ('TOPPADDING',    (0, 0), (-1, -1), 14),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 14),
-        ('LEFTPADDING',   (0, 0), (0, 0),   10),
-        ('LEFTPADDING',   (1, 0), (1, 0),   14),
+    # One row per paragraph, so that a very long value can continue on the next page.
+    status = Paragraph(label, _style(9, color, bold=True, alignment=TA_RIGHT))
+    table = Table([[part, status if i == 0 else ""] for i, part in enumerate(parts)], colWidths=[WIDTH * 0.84, WIDTH * 0.16])
+    table.setStyle(TableStyle([
+        ("LINEABOVE", (0, 0), (-1, 0), 0.5, RULE),
+        ("TOPPADDING", (0, 0), (-1, 0), 8),
+        ("TOPPADDING", (0, 1), (-1, -1), 1),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (1, 0), (1, -1), 0),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
     ]))
-    story.append(cover_table)
-    story.append(Spacer(1, 6 * mm))
+    return KeepTogether([table, Spacer(1, 8)])
 
-    # ── SUMMARY STATS ──────────────────────────────────────────────────────
-    total    = scan.total_checks if scan else 0
-    passed   = scan.passed       if scan else 0
-    failed   = scan.failed       if scan else 0
-    warnings = scan.warnings     if scan else 0
 
-    stats = [
-        ("TOTAL CHECKS", str(total),    TEXT),
-        ("PASSED",       str(passed),   ACCENT),
-        ("FAILED",       str(failed),   RED),
-        ("WARNINGS",     str(warnings), YELLOW),
-        ("SCORE",        f"{round(scan.score if scan else 0)}%", score_color),
-    ]
-    stat_cells = []
-    for label, value, color in stats:
-        stat_cells.append(Table(
-            [[Paragraph(value,  ParagraphStyle('SV', fontName='Helvetica-Bold', fontSize=20, textColor=color,   alignment=TA_CENTER))],
-             [Paragraph(label,  ParagraphStyle('SL', fontName='Helvetica',      fontSize=7,  textColor=MUTED,   alignment=TA_CENTER))]],
-            colWidths=[W / 5]
-        ))
-
-    stats_row = Table([stat_cells], colWidths=[W / 5] * 5)
-    stats_row.setStyle(TableStyle([
-        ('BACKGROUND',    (0, 0), (-1, -1), SURFACE),
-        ('ROUNDEDCORNERS',[6]),
-        ('TOPPADDING',    (0, 0), (-1, -1), 10),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 10),
-        ('LINEAFTER',     (0, 0), (3, 0),   0.5, BORDER),
-    ]))
-    story.append(stats_row)
-
-    # ── FAILED CHECKS ──────────────────────────────────────────────────────
-    story.append(PageBreak())
-    story.append(Paragraph("❌  Failed Checks", styles['SectionHeader']))
-    story.append(HRFlowable(width=W, thickness=0.5, color=BORDER, spaceAfter=6))
-
-    failed_results = [r for r in results if r.status == 'FAIL']
-    if failed_results:
-        for r in sorted(failed_results, key=lambda x: (
-                ['critical','high','medium','low','info'].index(x.severity.lower())
-                if x.severity.lower() in ['critical','high','medium','low','info'] else 99)):
-
-            sev_color = SEVERITY_COLORS.get(r.severity.lower(), MUTED)
-            sev_bg    = colors.Color(sev_color.red, sev_color.green, sev_color.blue, alpha=0.12)
-
-            check_block = [
-                [
-                    Paragraph(f'<b>{r.check_id}</b>',
-                              ParagraphStyle('CID', fontName='Helvetica-Bold', fontSize=8,
-                                             textColor=CYAN)),
-                    Paragraph(r.severity.upper(),
-                              ParagraphStyle('SEV', fontName='Helvetica-Bold', fontSize=7,
-                                             textColor=sev_color, alignment=TA_RIGHT)),
-                ],
-                [
-                    Paragraph(r.title,
-                              ParagraphStyle('CT', fontName='Helvetica-Bold', fontSize=9,
-                                             textColor=TEXT)),
-                    '',
-                ],
-                [
-                    Paragraph(f'<b>Found:</b> {r.actual_value or "N/A"}',
-                              ParagraphStyle('CV', fontName='Helvetica', fontSize=8,
-                                             textColor=MUTED)),
-                    Paragraph(f'<b>Expected:</b> {r.expected_value or "N/A"}',
-                              ParagraphStyle('EV', fontName='Helvetica', fontSize=8,
-                                             textColor=MUTED, alignment=TA_RIGHT)),
-                ],
-            ]
-            if r.remediation:
-                check_block.append([
-                    Paragraph(f'💡 {r.remediation}',
-                              ParagraphStyle('REM', fontName='Helvetica-Oblique', fontSize=8,
-                                             textColor=CYAN)),
-                    '',
-                ])
-
-            t = Table(check_block, colWidths=[W * 0.7, W * 0.3])
-            t.setStyle(TableStyle([
-                ('BACKGROUND',    (0, 0), (-1, -1), CARD),
-                ('ROUNDEDCORNERS',[6]),
-                ('TOPPADDING',    (0, 0), (-1, -1), 7),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 7),
-                ('LEFTPADDING',   (0, 0), (-1, -1), 10),
-                ('RIGHTPADDING',  (0, 0), (-1, -1), 10),
-                ('SPAN',          (0, 1), (1, 1)),
-                ('SPAN',          (0, len(check_block)-1), (1, len(check_block)-1))
-                    if r.remediation else ('NOP', (0,0),(0,0)),
-                ('LINEABOVE',     (0, 0), (-1, 0),  1.5, sev_color),
-                ('VALIGN',        (0, 0), (-1, -1), 'TOP'),
-            ]))
-            story.append(KeepTogether([t, Spacer(1, 3 * mm)]))
-    else:
-        story.append(Paragraph("No failed checks — excellent!",
-                               ParagraphStyle('Good', fontName='Helvetica', fontSize=10,
-                                              textColor=ACCENT)))
-
-    # ── WARNINGS ───────────────────────────────────────────────────────────
-    warn_results = [r for r in results if r.status == 'WARN']
-    if warn_results:
-        story.append(Spacer(1, 4 * mm))
-        story.append(Paragraph("⚠️  Warnings", styles['SectionHeader']))
-        story.append(HRFlowable(width=W, thickness=0.5, color=BORDER, spaceAfter=6))
-        for r in warn_results:
-            t = Table([[
-                Paragraph(f'<b>{r.check_id}</b>  {r.title}',
-                          ParagraphStyle('WT', fontName='Helvetica-Bold', fontSize=9, textColor=TEXT)),
-                Paragraph(r.actual_value or '',
-                          ParagraphStyle('WV', fontName='Helvetica', fontSize=8,
-                                         textColor=MUTED, alignment=TA_RIGHT)),
-            ]], colWidths=[W * 0.7, W * 0.3])
-            t.setStyle(TableStyle([
-                ('BACKGROUND',    (0, 0), (-1, -1), CARD),
-                ('TOPPADDING',    (0, 0), (-1, -1), 6),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
-                ('LEFTPADDING',   (0, 0), (-1, -1), 10),
-                ('LINEABOVE',     (0, 0), (-1, 0),  1, YELLOW),
-            ]))
-            story.append(t)
-            story.append(Spacer(1, 2 * mm))
-
-    # ── ALL CHECKS TABLE ───────────────────────────────────────────────────
-    story.append(PageBreak())
-    story.append(Paragraph("📋  Complete Check Results", styles['SectionHeader']))
-    story.append(HRFlowable(width=W, thickness=0.5, color=BORDER, spaceAfter=6))
-
-    table_data = [[
-        Paragraph("CHECK ID",  ParagraphStyle('TH', fontName='Helvetica-Bold', fontSize=7, textColor=MUTED)),
-        Paragraph("TITLE",     ParagraphStyle('TH', fontName='Helvetica-Bold', fontSize=7, textColor=MUTED)),
-        Paragraph("SEVERITY",  ParagraphStyle('TH', fontName='Helvetica-Bold', fontSize=7, textColor=MUTED, alignment=TA_CENTER)),
-        Paragraph("STATUS",    ParagraphStyle('TH', fontName='Helvetica-Bold', fontSize=7, textColor=MUTED, alignment=TA_CENTER)),
-    ]]
-    row_styles = [
-        ('BACKGROUND',    (0, 0), (-1, 0),  SURFACE),
-        ('TOPPADDING',    (0, 0), (-1, -1), 5),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
-        ('LEFTPADDING',   (0, 0), (-1, -1), 6),
-        ('RIGHTPADDING',  (0, 0), (-1, -1), 6),
-        ('GRID',          (0, 0), (-1, -1), 0.3, BORDER),
-        ('ROWBACKGROUNDS',(0, 1), (-1, -1), [CARD, SURFACE]),
-    ]
-
-    for i, r in enumerate(results):
-        sev_c = SEVERITY_COLORS.get(r.severity.lower(), MUTED)
-        sta_c = STATUS_COLORS.get(r.status, MUTED)
-        table_data.append([
-            Paragraph(r.check_id, ParagraphStyle('TD', fontName='Helvetica', fontSize=7, textColor=CYAN)),
-            Paragraph(r.title,    ParagraphStyle('TD', fontName='Helvetica', fontSize=7, textColor=TEXT)),
-            Paragraph(r.severity.upper(), ParagraphStyle('TD', fontName='Helvetica-Bold', fontSize=7, textColor=sev_c, alignment=TA_CENTER)),
-            Paragraph(r.status,   ParagraphStyle('TD', fontName='Helvetica-Bold', fontSize=7, textColor=sta_c, alignment=TA_CENTER)),
+def _all_checks_table(results) -> Table:
+    rows = [[Paragraph(text, SMALL_BOLD) for text in ("Check", "Title", "Severity", "Result")]]
+    for r in results:
+        label, color = STATUS.get(r.status, (r.status, MUTED))
+        rows.append([
+            Paragraph(r.check_id, SMALL),
+            Paragraph(r.title, SMALL),
+            Paragraph(r.severity.capitalize(), SMALL),
+            Paragraph(label, _style(8, color, bold=True)),
         ])
+    table = Table(rows, colWidths=[WIDTH * 0.18, WIDTH * 0.56, WIDTH * 0.13, WIDTH * 0.13], repeatRows=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), SHADE),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.5, RULE),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    return table
 
-    all_table = Table(table_data, colWidths=[W*0.18, W*0.52, W*0.15, W*0.15])
-    all_table.setStyle(TableStyle(row_styles))
-    story.append(all_table)
 
-    # ── REMEDIATION SUMMARY ────────────────────────────────────────────────
-    story.append(PageBreak())
-    story.append(Paragraph("🔧  Remediation Summary", styles['SectionHeader']))
-    story.append(HRFlowable(width=W, thickness=0.5, color=BORDER, spaceAfter=6))
+def generate_pdf_report(scan, device, results) -> bytes:
+    """Build the report from a Scan, its Device and its list of ScanCheck rows."""
+    # Paragraph() parses markup, so text such as "chmod o-w <file>" would break the report.
+    results = [
+        SimpleNamespace(
+            status=r.status,
+            **{
+                field: _pdf_text(getattr(r, field))
+                for field in ("check_id", "title", "actual_value", "expected_value", "remediation")
+            },
+            severity=_pdf_text(r.severity or "info"),
+        )
+        for r in results
+    ]
+    failed = sorted((r for r in results if r.status == "FAIL"), key=_severity_rank)
+    warnings = sorted((r for r in results if r.status == "WARN"), key=_severity_rank)
 
-    rem_items = [r for r in results if r.status == 'FAIL' and r.remediation]
-    if rem_items:
-        for r in rem_items:
-            story.append(Paragraph(
-                f'<b><font color="#00d4ff">{r.check_id}</font></b>  '
-                f'<font color="#e2e8f0">{r.title}</font>',
-                ParagraphStyle('RI', fontName='Helvetica-Bold', fontSize=9,
-                               textColor=TEXT, spaceBefore=6)
-            ))
-            story.append(Paragraph(
-                f'→ {r.remediation}',
-                ParagraphStyle('RB', fontName='Helvetica', fontSize=8,
-                               textColor=CYAN, leftIndent=12, spaceAfter=2)
-            ))
-            story.append(HRFlowable(width=W, thickness=0.3, color=BORDER, spaceAfter=2))
-    else:
-        story.append(Paragraph(
-            "No remediation steps required — all checks passed!",
-            ParagraphStyle('NoRem', fontName='Helvetica', fontSize=10, textColor=ACCENT)
-        ))
+    story = [
+        Paragraph("Security configuration audit", TITLE),
+        Spacer(1, 14),
+        _device_table(scan, device),
+        Spacer(1, 16),
+        *_summary(scan, results),
+        Paragraph("Failed checks", HEADING),
+    ]
+    story += [_finding(r) for r in failed] or [Paragraph("No checks failed in this scan.", BODY)]
+    if warnings:
+        story.append(Paragraph("Warnings", HEADING))
+        story += [_finding(r) for r in warnings]
+    if results:
+        story += [Paragraph("All checks", HEADING), _all_checks_table(results)]
 
-    # ── BUILD ──────────────────────────────────────────────────────────────
-    def on_page(canvas, doc):
+    generated = f"{datetime.now(timezone.utc):%d %B %Y, %H:%M} UTC"
+
+    def draw_footer(canvas, doc):
         canvas.saveState()
-        make_page_template(canvas, doc, scan, device)
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(MUTED)
+        canvas.drawString(MARGIN, 11 * mm, f"{device.hostname}. Generated {generated} by CIS Audit Dashboard.")
+        canvas.drawRightString(A4[0] - MARGIN, 11 * mm, f"Page {doc.page}")
+        canvas.setFillColor(ACCENT)
+        canvas.rect(0, A4[1] - 4, A4[0], 4, fill=1, stroke=0)
+        canvas.restoreState()
 
-    doc.build(story, onFirstPage=on_page, onLaterPages=on_page)
-    return buf.getvalue()
+    buffer = BytesIO()
+    # Page frames add 6 points of padding on each side.
+    SimpleDocTemplate(
+        buffer, pagesize=A4, leftMargin=MARGIN - 6, rightMargin=MARGIN - 6, topMargin=18 * mm, bottomMargin=20 * mm,
+        title=f"Security configuration audit: {device.hostname}", author="CIS Audit Dashboard",
+    ).build(story, onFirstPage=draw_footer, onLaterPages=draw_footer)
+    return buffer.getvalue()

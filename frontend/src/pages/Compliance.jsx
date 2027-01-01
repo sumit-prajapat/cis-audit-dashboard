@@ -1,73 +1,71 @@
-import { useEffect, useMemo, useState } from 'react'
-import { getDevices, getScans } from '../api'
-import TrendChart from '../components/TrendChart'
-import ScoreGauge from '../components/ScoreGauge'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { CheckCircle2, CircleDashed, CircleSlash, XCircle } from 'lucide-react'
+import { Empty, Load, PageHeader, Score } from '../components/ui'
+import { useApi } from '../hooks/useApi'
 
-const FRAMEWORKS = ['CIS', 'NIST CSF', 'ISO 27001', 'SOC 2', 'PCI DSS', 'HIPAA']
+const STATES = {
+  Compliant: ['All checks pass', 'text-pass', CheckCircle2],
+  Partial: ['Some checks fail', 'text-warn', CircleDashed],
+  'Non-Compliant': ['Most checks fail', 'text-fail', XCircle],
+  'Not assessed': ['Not assessed', 'text-soft', CircleSlash],
+}
 
 export default function Compliance() {
-  const [scans, setScans] = useState([])
-  const [devices, setDevices] = useState([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    Promise.all([getScans(), getDevices()]).then(([s, d]) => {
-      setScans(s.data); setDevices(d.data)
-    }).finally(() => setLoading(false))
-  }, [])
-
-  const latest = scans[0]
-  const summary = useMemo(() => {
-    const total = scans.reduce((a, s) => a + s.total_checks, 0)
-    const passed = scans.reduce((a, s) => a + s.passed, 0)
-    const failed = scans.reduce((a, s) => a + s.failed, 0)
-    return { total, passed, failed, passRate: total ? Math.round((passed / total) * 100) : 0 }
-  }, [scans])
-
-  if (loading) return <div className="p-8 space-y-4"><div className="skeleton h-24" /><div className="skeleton h-96" /></div>
+  const overview = useApi('/api/compliance/overview')
+  const [selected, setSelected] = useState(0)
 
   return (
-    <div className="p-6 lg:p-8 space-y-6">
-      <header>
-        <div className="font-mono text-xs tracking-[0.24em] uppercase text-cyan-300">Compliance</div>
-        <h1 className="text-2xl font-semibold text-white mt-2">Framework posture and control health</h1>
-      </header>
-
-      <div className="grid lg:grid-cols-[280px_1fr] gap-5">
-        <section className="card flex flex-col items-center">
-          <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500 mb-4">CIS score</div>
-          <ScoreGauge score={latest?.score || 0} size={210} />
-          <div className="grid grid-cols-3 gap-2 w-full mt-4">
-            {[['Passed', summary.passed, '#00ff88'], ['Failed', summary.failed, '#ff4566'], ['Assets', devices.length, '#00d4ff']].map(([l, v, c]) => (
-              <div key={l} className="rounded-lg border border-white/10 bg-white/[0.03] p-3 text-center">
-                <div className="font-mono text-lg font-bold" style={{ color: c }}>{v}</div>
-                <div className="text-[10px] text-slate-500 uppercase">{l}</div>
+    <>
+      <PageHeader title="Compliance">
+        How your latest scans line up with common frameworks. Only controls that a device scan can give evidence for are listed, so this supports an audit but does not replace one.
+      </PageHeader>
+      <Load from={overview}>
+        {({ frameworks }) => {
+          if (frameworks.every(item => item.score == null)) {
+            return <div className="panel"><Empty title="No evidence yet" action={<Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>Scan a device to see which controls its settings support.</Empty></div>
+          }
+          const framework = frameworks[selected]
+          return (
+            <>
+              <div role="group" aria-label="Framework" className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                {frameworks.map((item, index) => (
+                  <button key={item.framework} onClick={() => setSelected(index)} aria-pressed={index === selected}
+                    className={`rounded-md border px-4 py-3 text-left ${index === selected ? 'border-accent bg-panel ring-1 ring-accent' : 'border-line bg-panel hover:bg-sunken'}`}>
+                    <span className="block font-semibold">{item.framework}</span>
+                    <span className="num block text-sm text-soft">
+                      {item.score == null ? 'Not assessed' : `${Math.round(item.score)}% of checks pass`}
+                    </span>
+                  </button>
+                ))}
               </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="card">
-          <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500 mb-4">Historical trend</div>
-          <TrendChart scans={scans} height={260} />
-        </section>
-      </div>
-
-      <section className="card">
-        <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500 mb-4">Framework mapping readiness</div>
-        <div className="grid md:grid-cols-3 gap-3">
-          {FRAMEWORKS.map((name, i) => {
-            const score = Math.max(0, Math.min(100, summary.passRate - i * 4))
-            const color = score >= 80 ? '#00ff88' : score >= 60 ? '#ffc940' : '#ff4566'
-            return (
-              <div key={name} className="rounded-lg border border-white/10 bg-white/[0.03] p-4">
-                <div className="flex justify-between text-sm"><span className="text-slate-100">{name}</span><span className="font-mono" style={{ color }}>{score}%</span></div>
-                <div className="h-1.5 bg-slate-800 rounded mt-3 overflow-hidden"><div className="h-full rounded" style={{ width: `${score}%`, background: color }} /></div>
+              <h2 className="mb-3">{framework.framework}: {framework.controls_compliant} of {framework.controls_assessed} assessed controls fully met</h2>
+              <div className="panel overflow-x-auto">
+                <table className="table">
+                  <thead><tr><th>Control</th><th>Result</th><th>Checks passed</th><th>Needs work</th></tr></thead>
+                  <tbody>
+                    {framework.controls.map(control => {
+                      const [label, color, Icon] = STATES[control.status]
+                      return (
+                        <tr key={control.control}>
+                          <td className="min-w-56"><span className="font-medium">{control.control}</span><div className="text-soft">{control.title}</div></td>
+                          <td><span className={`inline-flex items-center gap-1.5 whitespace-nowrap font-medium ${color}`}><Icon size={16} aria-hidden />{label}</span></td>
+                          <td className="whitespace-nowrap">{control.total > 0 && <><Score value={control.score} /><span className="num ml-3 text-soft">{control.passed} of {control.total}</span></>}</td>
+                          <td className="min-w-48">
+                            <span className="flex flex-wrap gap-x-3 gap-y-1">
+                              {control.failing_checks.map(check => <Link key={check} className="link whitespace-nowrap" to={`/findings?check=${check}`}>{check}</Link>)}
+                            </span>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
               </div>
-            )
-          })}
-        </div>
-      </section>
-    </div>
+            </>
+          )
+        }}
+      </Load>
+    </>
   )
 }

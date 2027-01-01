@@ -1,78 +1,80 @@
-import { useEffect, useState } from 'react'
-import { downloadReport, getDevices, getScans } from '../api'
-import { Download, FileText, Table } from 'lucide-react'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Button, Empty, Field, Load, Notice, PageHeader, Panel } from '../components/ui'
+import { createReport, download } from '../api'
+import { useAction } from '../hooks/useAction'
+import { useApi } from '../hooks/useApi'
+import { useSession } from '../hooks/useSession'
+import { formatDate, formatDateTime } from '../lib/format'
+
+function CreateReport({ devices, onCreated }) {
+  const scanned = devices.filter(device => device.last_scan_id)
+  const [scanId, setScanId] = useState(scanned[0]?.last_scan_id || '')
+  const [title, setTitle] = useState('')
+  const [created, setCreated] = useState('')
+  const device = scanned.find(item => item.last_scan_id === scanId)
+  const suggestion = device ? `${device.hostname}, ${formatDate(device.last_scan)}` : ''
+
+  const create = useAction(async event => {
+    event.preventDefault()
+    setCreated('')
+    const { report } = await createReport(title.trim() || suggestion, scanId)
+    setTitle('')
+    setCreated(report.title)
+    onCreated()
+  })
+
+  if (!scanned.length) return null
+  return (
+    <Panel title="Create a report" className="mb-6">
+      <form onSubmit={create.run} className="grid items-end gap-4 md:grid-cols-[1fr_1fr_auto]">
+        <Field label="Device" as="select" value={scanId} onChange={event => setScanId(event.target.value)}>
+          {scanned.map(item => <option key={item.id} value={item.last_scan_id}>{item.hostname} (scanned {formatDate(item.last_scan)})</option>)}
+        </Field>
+        <Field label="Title" value={title} placeholder={suggestion} maxLength={255} onChange={event => setTitle(event.target.value)} />
+        <Button type="submit" busy={create.busy}>Create report</Button>
+      </form>
+      <Notice kind="error" className="mt-4">{create.error}</Notice>
+      <Notice kind="success" className="mt-4">{created && `Created "${created}". Download it from the list below.`}</Notice>
+    </Panel>
+  )
+}
 
 export default function Reports() {
-  const [scans, setScans] = useState([])
-  const [devices, setDevices] = useState([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    Promise.all([getScans(), getDevices()]).then(([s, d]) => {
-      setScans(s.data); setDevices(d.data)
-    }).finally(() => setLoading(false))
-  }, [])
-
-  function exportCsv() {
-    const rows = [['scan_id', 'device', 'score', 'passed', 'failed', 'warnings', 'scanned_at']]
-    scans.forEach(s => {
-      const device = devices.find(d => d.id === s.device_id)
-      rows.push([s.id, device?.hostname || s.device_id, s.score, s.passed, s.failed, s.warnings, s.scanned_at])
-    })
-    const csv = rows.map(row => row.map(v => `"${String(v ?? '').replaceAll('"', '""')}"`).join(',')).join('\n')
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'cis-audit-scans.csv'
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-
-  if (loading) return <div className="p-8"><div className="skeleton h-96" /></div>
+  const { canScan } = useSession()
+  const reports = useApi('/api/reports?limit=200')
+  const devices = useApi('/api/devices?limit=500')
+  const save = useAction(report => download(`/api/reports/archive/${report.id}/pdf`, 'report.pdf'))
 
   return (
-    <div className="p-6 lg:p-8 space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="font-mono text-xs tracking-[0.24em] uppercase text-cyan-300">Reporting</div>
-          <h1 className="text-2xl font-semibold text-white mt-2">Export center and compliance reports</h1>
-        </div>
-        <button onClick={exportCsv} className="btn btn-ghost"><Table size={15} /> Export CSV</button>
-      </header>
-
-      <section className="grid md:grid-cols-3 gap-4">
-        {[
-          ['Executive report', 'Board-ready posture summary', FileText],
-          ['Technical report', 'Control findings and remediation', FileText],
-          ['Evidence export', 'Raw scan history in CSV', Table],
-        ].map(([title, body, Icon]) => (
-          <div key={title} className="card">
-            <Icon className="text-cyan-300" />
-            <h2 className="text-lg text-white mt-4">{title}</h2>
-            <p className="text-sm text-slate-400 mt-2">{body}</p>
-          </div>
-        ))}
-      </section>
-
-      <section className="card">
-        <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500 mb-4">Available PDF reports</div>
-        <div className="space-y-3">
-          {scans.map(scan => {
-            const device = devices.find(d => d.id === scan.device_id)
-            return (
-              <div key={scan.id} className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.03] px-4 py-3">
-                <div>
-                  <div className="text-sm text-slate-100">{device?.hostname || `Device ${scan.device_id}`}</div>
-                  <div className="text-xs text-slate-500">{new Date(scan.scanned_at).toLocaleString()} · {Math.round(scan.score)}%</div>
-                </div>
-                <button onClick={() => window.open(downloadReport(scan.id))} className="btn btn-green"><Download size={14} /> PDF</button>
-              </div>
-            )
-          })}
-          {scans.length === 0 && <div className="text-sm text-slate-500 py-8 text-center">No reports available until scans are ingested.</div>}
-        </div>
-      </section>
-    </div>
+    <>
+      <PageHeader title="Reports">PDF reports with the full results of one scan, ready to attach as audit evidence.</PageHeader>
+      <Load from={[reports, devices]}>
+        {(list, fleet) => (
+          <>
+            {canScan && <CreateReport devices={fleet} onCreated={reports.reload} />}
+            <Notice kind="error" className="mb-4">{save.error}</Notice>
+            <div className="panel overflow-x-auto">
+              {list.length ? (
+                <table className="table">
+                  <thead><tr><th>Title</th><th>Created</th><th className="text-right">Size</th><th><span className="sr-only">Download</span></th></tr></thead>
+                  <tbody>
+                    {list.map(report => (
+                      <tr key={report.id}>
+                        <td className="font-medium">{report.title}</td>
+                        <td className="whitespace-nowrap">{formatDateTime(report.created_at)}</td>
+                        <td className="num whitespace-nowrap text-right">{report.file_size ? `${Math.max(1, Math.round(report.file_size / 1024))} kB` : ''}</td>
+                        <td className="text-right"><Button variant="quiet" disabled={save.busy} aria-label={`Download ${report.title}`} onClick={() => save.run(report)}>Download</Button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : fleet.some(device => device.last_scan_id) ? <Empty title="No reports yet">Reports you create are kept here for your whole team.</Empty>
+                : <Empty title="Nothing to report on yet" action={canScan && <Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>Scan a device first, then create a report from its results.</Empty>}
+            </div>
+          </>
+        )}
+      </Load>
+    </>
   )
 }

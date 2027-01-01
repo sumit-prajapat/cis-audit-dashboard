@@ -1,132 +1,54 @@
-import { useState, useEffect } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
-import api, { extractApiErrorMessage, persistAuth } from '../api'
+import { useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import AuthPage from '../components/AuthPage'
+import NewPassword from '../components/NewPassword'
+import { Button, Field, Notice } from '../components/ui'
+import { acceptInvite, errorMessage } from '../api'
+import { useAction } from '../hooks/useAction'
+import { useApi } from '../hooks/useApi'
+import { useSession } from '../hooks/useSession'
+import { ROLES } from '../lib/format'
 
 export default function InviteAccept() {
-  const { token }     = useParams()
-  const navigate      = useNavigate()
-  const [invite, setInvite]   = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError]     = useState('')
-
-  const [fullName, setFullName] = useState('')
+  const { token } = useParams()
+  const navigate = useNavigate()
+  const { signIn } = useSession()
+  const invite = useApi(`/orgs/invite/${token}`)
+  const [name, setName] = useState('')
   const [password, setPassword] = useState('')
-  const [submitting, setSubmitting] = useState(false)
+  const submit = useAction(async event => {
+    event.preventDefault()
+    await signIn(await acceptInvite(token, { full_name: name.trim(), password }))
+    navigate('/dashboard', { replace: true })
+  })
 
-  useEffect(() => {
-    fetchInvite()
-  }, [token])
-
-  async function fetchInvite() {
-    try {
-      const res = await api.get(`/orgs/invite/${token}`)
-      setInvite(res.data)
-    } catch (err) {
-      setError(extractApiErrorMessage(err) || 'Invalid or expired invite link')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function handleAccept(e) {
-    e.preventDefault()
-    if (password.length < 12) { setError('Password must be at least 12 characters.'); return }
-    setSubmitting(true)
-    setError('')
-    try {
-      const res = await api.post(`/orgs/invite/${token}/accept`, {
-        full_name: fullName.trim(),
-        password,
-      })
-      persistAuth(res.data)
-      navigate('/dashboard')
-    } catch (err) {
-      setError(extractApiErrorMessage(err) || 'Failed to accept invite')
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  if (loading) {
+  if (invite.loading) return <AuthPage title="Invitation"><p role="status">Opening your invitation.</p></AuthPage>
+  if (!invite.data) {
     return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
-      </div>
+      <AuthPage title="This invitation cannot be used" footer={<Link className="link" to="/login">Go to sign in</Link>}>
+        <Notice kind="error">{errorMessage(invite.error)}</Notice>
+        <p className="mt-4 text-soft">Ask the person who invited you to send a new one.</p>
+      </AuthPage>
     )
   }
 
-  if (error && !invite) {
-    return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
-        <div className="text-center">
-          <div className="text-4xl mb-4">🔒</div>
-          <h1 className="text-xl font-bold text-white mb-2">Invite not found</h1>
-          <p className="text-slate-400 mb-6">{error}</p>
-          <a href="/login" className="text-blue-400 hover:underline">Go to login →</a>
-        </div>
-      </div>
-    )
-  }
-
+  const { org_name, email, role, has_account } = invite.data
   return (
-    <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        <div className="text-center mb-8">
-          <div className="text-4xl mb-3">👋</div>
-          <h1 className="text-2xl font-bold text-white">You've been invited!</h1>
-          <p className="text-slate-400 mt-2">
-            Join <span className="text-white font-medium">{invite?.org_name}</span> as a{' '}
-            <span className="text-blue-400 capitalize">{invite?.role}</span>
-          </p>
-        </div>
-
-        <div className="bg-slate-800 border border-slate-700 rounded-xl p-6">
-          <p className="text-slate-400 text-sm mb-4">
-            Invite for: <span className="text-white">{invite?.email}</span>
-          </p>
-
-          <form onSubmit={handleAccept} className="space-y-4">
-            <div>
-              <label className="block text-sm text-slate-400 mb-1.5">Your name</label>
-              <input
-                type="text"
-                value={fullName}
-                onChange={e => setFullName(e.target.value)}
-                placeholder="Jane Smith"
-                required
-                className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm text-slate-400 mb-1.5">Create a password</label>
-              <input
-                type="password"
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                placeholder="Minimum 12 characters"
-                required
-                minLength={12}
-                className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-              />
-            </div>
-
-            {error && <p className="text-red-400 text-sm">{error}</p>}
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-3 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-600 text-white font-medium rounded-lg transition-colors"
-            >
-              {submitting ? 'Joining…' : `Join ${invite?.org_name} →`}
-            </button>
-          </form>
-        </div>
-
-        <p className="text-center text-slate-500 text-xs mt-4">
-          Invite expires {new Date(invite?.expires_at).toLocaleDateString()}
-        </p>
-      </div>
-    </div>
+    <AuthPage title={`Join ${org_name}`} intro={`${ROLES[role]?.label || role} role. ${ROLES[role]?.can || ''}.`}>
+      <form onSubmit={submit.run} className="space-y-5">
+        <Notice kind="error">{submit.error}</Notice>
+        <Field label="Email" type="email" autoComplete="username" readOnly value={email} />
+        {has_account ? (
+          <Field label="Password" type="password" autoComplete="current-password" required autoFocus value={password}
+            hint="You already have an account with this email. Enter its password to join." onChange={event => setPassword(event.target.value)} />
+        ) : (
+          <>
+            <Field label="Your name" autoComplete="name" required autoFocus maxLength={120} value={name} onChange={event => setName(event.target.value)} />
+            <NewPassword value={password} onChange={setPassword} />
+          </>
+        )}
+        <Button type="submit" busy={submit.busy} className="w-full">Join organization</Button>
+      </form>
+    </AuthPage>
   )
 }

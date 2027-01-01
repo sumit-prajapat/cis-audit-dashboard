@@ -1,126 +1,93 @@
 """
-Database configuration for CIS Audit Dashboard
-Handles SQLite (development) and PostgreSQL (production) with automatic failover
+Database configuration: SQLite for development, PostgreSQL for production.
+
+If the database is unreachable the app still starts, requests get a clear 503, and
+it recovers by itself once the database is back. It never swaps in a different
+database, because that looks healthy while losing every write.
 """
-from sqlalchemy import create_engine, text
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
-import os
 import logging
-from dotenv import load_dotenv
+import os
+import tempfile
+from pathlib import Path
 
-load_dotenv()
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.pool import NullPool
 
-logging.basicConfig(level=logging.INFO)
+from config_env import IS_PRODUCTION
+
 logger = logging.getLogger(__name__)
 
-# Get DATABASE_URL from environment
-DATABASE_URL = os.getenv("DATABASE_URL")
 
-if not DATABASE_URL:
-    logger.warning("⚠️  DATABASE_URL not set - using SQLite fallback")
-    DATABASE_URL = "sqlite:///./cis_audit.db"
+def normalize_database_url(url: str) -> str:
+    """Accept the postgres:// URLs that hosts hand out and select the psycopg 3 driver."""
+    url = url.strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
 
-# Log connection attempt (hide sensitive info)
-try:
-    if '@' in DATABASE_URL and not DATABASE_URL.startswith('sqlite'):
-        parts = DATABASE_URL.split('@')
-        safe_url = f"...@{parts[1]}" if len(parts) > 1 else "..."
+
+def _resolve_database_url() -> str:
+    url = os.getenv("DATABASE_URL", "").strip()
+    if url:
+        return normalize_database_url(url)
+    if IS_PRODUCTION:
+        raise RuntimeError(
+            "DATABASE_URL is not set. Point it at a persistent PostgreSQL database. "
+            "For local work set APP_ENV=development to use SQLite."
+        )
+    logger.warning("DATABASE_URL not set, using local SQLite file cis_audit.db")
+    return "sqlite:///./cis_audit.db"
+
+
+def _uses_ephemeral_storage(url) -> bool:
+    """True when the SQLite file lives somewhere a restart or redeploy wipes."""
+    if not url.drivername.startswith("sqlite"):
+        return False
+    if not url.database or url.database == ":memory:":
+        return True
+    path = Path(url.database).resolve()
+    temp_dirs = {Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve()}
+    return any(temp_dir in path.parents for temp_dir in temp_dirs)
+
+
+DATABASE_URL = _resolve_database_url()
+_url = make_url(DATABASE_URL)
+is_sqlite = _url.drivername.startswith("sqlite")
+is_postgres = _url.drivername.startswith("postgresql")
+is_ephemeral = _uses_ephemeral_storage(_url)
+
+if is_sqlite:
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+elif is_postgres:
+    connect_args = {"connect_timeout": 10}
+    if "pooler" in (_url.host or ""):
+        # PgBouncer-style poolers reject startup options and server-side prepared statements.
+        connect_args["prepare_threshold"] = None
     else:
-        safe_url = DATABASE_URL.split('///')[0] + '///.../...'  if '///' in DATABASE_URL else "..."
-    logger.info(f"🔌 Connecting to database: {safe_url}")
-except:
-    logger.info("🔌 Connecting to database")
+        connect_args["options"] = "-c statement_timeout=30000"
+    # NullPool: free-tier databases allow few connections and drop idle ones.
+    engine = create_engine(DATABASE_URL, poolclass=NullPool, connect_args=connect_args)
+else:
+    raise RuntimeError(f"Unsupported database type '{_url.drivername}'. Use PostgreSQL or SQLite.")
 
-# URL preprocessing for PostgreSQL
-original_url = DATABASE_URL
+logger.info("Database: %s", _url.render_as_string(hide_password=True))
 
-# Step 1: Convert postgres:// to postgresql://
-if DATABASE_URL.startswith("postgres://") and not DATABASE_URL.startswith("postgresql://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
-    logger.info("📝 Converted postgres:// to postgresql://")
+if is_ephemeral and IS_PRODUCTION:
+    logger.critical(
+        "DATA LOSS WARNING: the database is a temporary file. Every account, device and scan "
+        "is deleted whenever this service restarts. Set DATABASE_URL to a PostgreSQL database."
+    )
 
-# Step 2: Add psycopg driver (psycopg3, not psycopg2)
-if DATABASE_URL.startswith("postgresql://"):
-    if "+psycopg" not in DATABASE_URL and "+psycopg2" not in DATABASE_URL:
-        # Use psycopg (psycopg3) - already in requirements.txt
-        DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
-        logger.info("📝 Added psycopg driver for PostgreSQL")
-
-# Determine database type
-is_sqlite = DATABASE_URL.startswith("sqlite")
-is_postgres = DATABASE_URL.startswith("postgresql")
-
-# Create engine with appropriate configuration
-engine = None
-engine_error = None
-
-try:
-    if is_sqlite:
-        # SQLite configuration for development
-        engine = create_engine(
-            DATABASE_URL,
-            connect_args={"check_same_thread": False},
-            echo=False,
-            future=True
-        )
-        logger.info("💾 Database type: SQLite (development)")
-    
-    elif is_postgres:
-        # PostgreSQL configuration for production (Render, Railway, etc.)
-        engine = create_engine(
-            DATABASE_URL,
-            poolclass=NullPool,  # Use NullPool for serverless/free tier (prevents connection pool exhaustion)
-            connect_args={
-                "connect_timeout": 10,
-                "options": "-c statement_timeout=30000"  # 30 second query timeout
-            },
-            echo=False,
-            future=True
-        )
-        logger.info("💾 Database type: PostgreSQL (production)")
-    
-    else:
-        # Unsupported database type
-        logger.error(f"❌ Unsupported database URL format: {DATABASE_URL[:20]}...")
-        raise ValueError(f"Unsupported database type. Use SQLite or PostgreSQL.")
-    
-    # Test the connection
-    with engine.connect() as conn:
-        conn.execute(text("SELECT 1"))
-        conn.commit()
-    
-    logger.info("✅ Database engine created and connection tested successfully")
-
-except Exception as e:
-    engine_error = str(e)
-    logger.error(f"❌ Database engine creation/test failed: {e}")
-    logger.error(f"   URL format (sanitized): {safe_url}")
-    
-    # Create a dummy engine to prevent import errors
-    # The app will start but show errors in health checks
-    logger.warning("⚠️  Creating fallback engine - app will start but DB operations will fail")
-    try:
-        # Create a minimal engine that won't crash on import
-        engine = create_engine(
-            "sqlite:///:memory:",
-            connect_args={"check_same_thread": False},
-            echo=False
-        )
-    except:
-        pass
-
-# Create session factory
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 
 def get_db():
-    """
-    Dependency function that yields a database session.
-    Automatically closes the session after request completion.
-    """
+    """Yield a session and always close it when the request ends."""
     db = SessionLocal()
     try:
         yield db
@@ -129,14 +96,13 @@ def get_db():
 
 
 def test_connection():
-    """
-    Test database connection.
-    Returns (success: bool, message: str)
-    """
+    """Return (success, message)."""
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
-            conn.commit()
         return True, "Database connection successful"
-    except Exception as e:
-        return False, f"Database connection failed: {str(e)}"
+    except Exception as exc:
+        return False, f"Database connection failed: {exc}"
+
+
+test_connection.__test__ = False  # keep pytest from collecting this helper

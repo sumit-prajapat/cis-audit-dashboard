@@ -19,6 +19,20 @@ services:
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
+      # Render puts Cloudflare in front of every service. Without this header, rate limits
+      # would see one shared address for all visitors.
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+      # Needed to send password resets and invitations
+      - key: RESEND_API_KEY
+        sync: false
+      - key: FROM_EMAIL
+        sync: false
+      # Only needed for paid plans
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
       - key: COOKIE_SECURE
         value: true
       - key: COOKIE_SAMESITE

@@ -1,0 +1,8 @@
+.env
+.env.local
+*.db
+**/__pycache__
+.pytest_cache
+venv
+agent/build
+agent/dist

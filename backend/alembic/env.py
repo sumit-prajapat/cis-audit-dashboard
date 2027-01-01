@@ -39,7 +39,7 @@ target_metadata = Base.metadata
 # Override sqlalchemy.url with environment variable if available
 database_url = os.getenv("DATABASE_URL")
 if database_url:
-    config.set_main_option("sqlalchemy.url", database_url)
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))  # % is special in ini files
 
 
 def run_migrations_offline() -> None:

@@ -30,3 +30,6 @@ Thumbs.db
 # Deployment
 .vercel/
 backend/downloads/*.exe
+
+# Test databases
+backend/test.db

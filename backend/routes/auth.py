@@ -4,42 +4,39 @@ from __future__ import annotations
 import logging
 import os
 import re
+import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, Form, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Form, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
-from pydantic import BaseModel, EmailStr
-from sqlalchemy import func
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
+from config_env import FRONTEND_URL, IS_DEV
 from database import get_db
+from middleware.rate_limiter import client_ip, enforce_rate_limit
 from models import (
     AuditLog,
     AuthSession,
     EmailVerificationToken,
     Organization,
     PasswordResetToken,
-    Role,
-    Scan,
-    TokenBlacklist,
     User,
     OrgMember,
 )
 from services.auth_service import AuthService
+from services.email_service import send_password_reset_email, send_verification_email
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-SECRET_KEY = os.getenv("SECRET_KEY", "changeme-in-production-please")
-ALGORITHM = "HS256"
 # For Vercel deployment on same domain, use standard cookie settings
 SECURE_COOKIES = os.getenv("COOKIE_SECURE", "true").lower() in {"1", "true", "yes"}
 COOKIE_SAMESITE = os.getenv("COOKIE_SAMESITE", "lax")  # "lax" for same-origin, "none" for cross-origin
-ACCESS_TOKEN_COOKIE = "access_token"
 REFRESH_TOKEN_COOKIE = "refresh_token"
 CSRF_COOKIE = "csrf_token"
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 REMEMBER_ME_REFRESH_DAYS = int(os.getenv("REMEMBER_ME_REFRESH_DAYS", "30"))
 REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
 VERIFICATION_REQUIRED = os.getenv("EMAIL_VERIFICATION_REQUIRED", "false").lower() in {"1", "true", "yes"}
@@ -72,15 +69,9 @@ def create_refresh_token(data: dict, remember_me: bool = False, expires_delta: O
 
 class RegisterRequest(BaseModel):
     email: EmailStr
-    password: str
-    full_name: Optional[str] = None
-    org_name: Optional[str] = None
-    remember_me: bool = False
-
-
-class LoginRequest(BaseModel):
-    username: EmailStr
-    password: str
+    password: str = Field(max_length=200)
+    full_name: Optional[str] = Field(default=None, max_length=120)
+    org_name: Optional[str] = Field(default=None, max_length=120)
     remember_me: bool = False
 
 
@@ -99,6 +90,11 @@ class PasswordResetConfirmRequest(BaseModel):
 
 class EmailVerificationRequest(BaseModel):
     token: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(max_length=200)
+    new_password: str = Field(max_length=200)
 
 
 class TokenResponse(BaseModel):
@@ -124,6 +120,8 @@ class SessionOut(BaseModel):
     last_used_at: Optional[str]
     expires_at: Optional[str]
     remember_me: bool
+    user_agent: Optional[str] = None
+    ip_address: Optional[str] = None
     revoked: bool
     current: bool = False
 
@@ -135,10 +133,8 @@ def _slugify(name: str) -> str:
 
 def _unique_slug(base: str, db: Session) -> str:
     slug = base
-    suffix = 1
     while db.query(Organization).filter(Organization.slug == slug).first():
-        slug = f"{base}-{suffix}"
-        suffix += 1
+        slug = f"{base}-{secrets.token_hex(3)}"
     return slug
 
 
@@ -150,7 +146,7 @@ def _normalize_role(role: Optional[str]) -> str:
 
 
 def _client_info(request: Request) -> tuple[Optional[str], Optional[str]]:
-    return request.client.host if request.client else None, request.headers.get("user-agent")
+    return client_ip(request), (request.headers.get("user-agent") or "")[:500]
 
 
 def _audit(
@@ -165,8 +161,7 @@ def _audit(
     error_message: Optional[str] = None,
     request: Optional[Request] = None,
 ) -> None:
-    ip_address = request.client.host if request and request.client else None
-    user_agent = request.headers.get("user-agent") if request else None
+    ip_address, user_agent = _client_info(request) if request else (None, None)
     if org_id:
         db.add(
             AuditLog(
@@ -295,23 +290,46 @@ def _decode_access_token(token: str, db: Session) -> User:
     return user
 
 
+def _require_org(user: User) -> User:
+    """Every tenant query filters on org_id, so a user without one must not get through."""
+    if not user.org_id:
+        raise HTTPException(status_code=403, detail="You are not a member of an organization")
+    return user
+
+
 def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ) -> User:
-    return _decode_access_token(token, db)
+    return _require_org(_decode_access_token(token, db))
 
 
-def get_optional_current_user(
-    token: Optional[str] = Depends(oauth2_scheme_optional),
+def get_scan_submitter(
+    token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
-) -> Optional[User]:
-    if not token:
-        return None
-    try:
-        return _decode_access_token(token, db)
-    except HTTPException:
-        return None
+) -> User:
+    """Accept a scanner token or a normal session, for uploading scans only."""
+    payload = AuthService.decode_token(token)
+    if payload and payload.get("type") == "scanner":
+        user = db.query(User).filter(User.id == payload.get("sub")).first()
+        issued_at = datetime.utcfromtimestamp(payload["iat"])
+        if (
+            not user
+            or not user.is_active
+            or str(user.org_id) != payload.get("org_id")
+            or (user.password_changed_at and issued_at + timedelta(seconds=1) < user.password_changed_at)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="This scanner token is no longer valid. Get a new one from the Quick Scan page.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    else:
+        user = _require_org(_decode_access_token(token, db))
+
+    if _normalize_role(user.role) == "read_only":
+        raise HTTPException(status_code=403, detail="Your role is read-only and cannot upload scans")
+    return user
 
 
 def _extract_refresh_token(request: Request, body: Optional[RefreshRequest]) -> Optional[str]:
@@ -325,32 +343,27 @@ def register(
     body: RegisterRequest,
     request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
-    if db.query(User).filter(User.email == body.email).first():
+    enforce_rate_limit(request, "register", limit=10, window_seconds=3600)
+
+    if AuthService.find_user_by_email(db, body.email):
         raise HTTPException(status_code=400, detail="Email already registered")
 
     is_valid, message = AuthService.validate_password_strength(body.password)
     if not is_valid:
         raise HTTPException(status_code=400, detail=message)
 
-    org_name = body.org_name.strip() if body.org_name else body.email.split("@")[0].replace(".", " ").title()
-    if not org_name:
-        raise HTTPException(status_code=400, detail="Organization name is required")
+    org_name = (body.org_name or "").strip() or body.email.split("@")[0].replace(".", " ").title()[:120]
 
-    slug = _slugify(org_name)
-    existing_org = db.query(Organization).filter(
-        (func.lower(Organization.name) == org_name.lower()) | (Organization.slug == slug)
-    ).first()
-    if existing_org:
-        raise HTTPException(status_code=400, detail="Organization already exists")
-
-    org = Organization(name=org_name, slug=slug, plan="free", device_limit=1)
+    # Two customers may share a name. Only the slug has to be unique.
+    org = Organization(name=org_name, slug=_unique_slug(_slugify(org_name), db), plan="free", device_limit=1)
     db.add(org)
     db.flush()
 
     user = User(
-        email=body.email,
+        email=body.email.lower(),
         hashed_password=AuthService.hash_password(body.password),
         full_name=body.full_name,
         org_id=org.id,
@@ -364,7 +377,9 @@ def register(
 
     db.add(OrgMember(org_id=org.id, user_id=user.id, role="owner"))
 
-    AuthService.create_email_verification_token(db, user)
+    if VERIFICATION_REQUIRED:
+        verification_token = AuthService.create_email_verification_token(db, user)
+        background_tasks.add_task(send_verification_email, user.email, verification_token, user.full_name)
     _audit(db, action="auth.register", resource_type="user", org_id=org.id, user_id=user.id, request=request)
 
     session, access_token, refresh_token, csrf_token = _issue_session_tokens(db, user, body.remember_me, request)
@@ -372,7 +387,7 @@ def register(
     db.commit()
     db.refresh(user)
 
-    response_data = _token_response(
+    return _token_response(
         user=user,
         org=org,
         access_token=access_token,
@@ -383,35 +398,35 @@ def register(
         response=response,
     )
 
-    if not os.getenv("RESEND_API_KEY"):
-        response_data = response_data.model_copy(update={
-            "refresh_token": refresh_token,
-        })
-
-    return response_data
-
 
 @router.post("/login", response_model=TokenResponse)
 def login(
-    username: str = Form(...),
-    password: str = Form(...),
+    request: Request,
+    response: Response,
+    username: str = Form(..., max_length=255),
+    password: str = Form(..., max_length=200),
     remember_me: bool = Form(False),
-    request: Request = None,
-    response: Response = None,
     db: Session = Depends(get_db),
 ):
-    user = db.query(User).filter(User.email == username).first()
+    enforce_rate_limit(request, "login", limit=10, subject=username)
+    enforce_rate_limit(request, "login-ip", limit=100)
+
+    user = AuthService.find_user_by_email(db, username)
     if not user:
+        AuthService.burn_password_check(password)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
     if user.locked_until and user.locked_until > datetime.utcnow():
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is locked due to too many failed login attempts. Please try again later.")
 
+    if user.locked_until:  # the lock has expired, so start counting again
+        user.failed_login_attempts = 0
+        user.locked_until = None
+
     if not AuthService.verify_password(password, user.hashed_password):
         user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
         if user.failed_login_attempts >= int(os.getenv("MAX_FAILED_LOGIN_ATTEMPTS", "5")):
             user.locked_until = datetime.utcnow() + timedelta(minutes=int(os.getenv("LOCKOUT_MINUTES", "15")))
-        db.commit()
         _audit(db, action="auth.login_failed", resource_type="user", org_id=user.org_id, user_id=user.id, request=request, status="failure", error_message="Invalid password")
         db.commit()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
@@ -420,7 +435,7 @@ def login(
         raise HTTPException(status_code=403, detail="Account is disabled")
 
     if not user.org_id:
-        raise HTTPException(status_code=500, detail="User is not assigned to an organization")
+        raise HTTPException(status_code=403, detail="You are no longer a member of an organization. Ask an admin for a new invite.")
 
     org = db.query(Organization).filter(Organization.id == user.org_id).first()
     if not org:
@@ -526,6 +541,58 @@ def get_optional_current_user(
         return None
 
 
+@router.post("/scanner-token")
+def create_scanner_token(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Issue a short-lived token that can upload scans and do nothing else."""
+    if _normalize_role(current_user.role) == "read_only":
+        raise HTTPException(status_code=403, detail="Your role is read-only and cannot upload scans")
+    token, expires_at = AuthService.create_scanner_token(current_user)
+    _audit(db, action="auth.scanner_token_created", resource_type="user", org_id=current_user.org_id, user_id=current_user.id, request=request)
+    db.commit()
+    return {"token": token, "expires_at": expires_at.isoformat()}
+
+
+@router.post("/change-password")
+def change_password(
+    body: ChangePasswordRequest,
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Change the password, keep this session, and sign out every other one."""
+    enforce_rate_limit(request, "change-password", limit=10, subject=str(current_user.id))
+    if not AuthService.verify_password(body.current_password, current_user.hashed_password):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    is_valid, message = AuthService.validate_password_strength(body.new_password)
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=message)
+    if body.new_password == body.current_password:
+        raise HTTPException(status_code=400, detail="Choose a password you are not already using")
+
+    payload = AuthService.decode_token(token)
+    session = db.query(AuthSession).filter(AuthSession.session_id == payload["sid"]).first()
+
+    current_user.hashed_password = AuthService.hash_password(body.new_password)
+    current_user.password_changed_at = datetime.utcnow()
+    AuthService.revoke_user_sessions(db, current_user.id, "password_changed", keep_session_id=session.session_id)
+    _audit(db, action="auth.password_changed", resource_type="user", org_id=current_user.org_id, user_id=current_user.id, request=request)
+
+    # Tokens issued before the change stop working, so this session needs fresh ones.
+    access_token, refresh_token, csrf_token = AuthService.rotate_refresh_session(db, session)
+    db.commit()
+    return {
+        "message": "Password changed. Other devices have been signed out.",
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "csrf_token": csrf_token,
+    }
+
+
 @router.post("/logout")
 def logout(
     request: Request,
@@ -601,7 +668,17 @@ def list_sessions(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    sessions = db.query(AuthSession).filter(AuthSession.user_id == current_user.id).order_by(AuthSession.created_at.desc()).all()
+    sessions = (
+        db.query(AuthSession)
+        .filter(
+            AuthSession.user_id == current_user.id,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > datetime.utcnow(),
+        )
+        .order_by(AuthSession.last_used_at.desc())
+        .limit(50)
+        .all()
+    )
     current_session_id = None
     auth_header = request.headers.get("Authorization")
     if auth_header and auth_header.startswith("Bearer "):
@@ -615,7 +692,9 @@ def list_sessions(
             created_at=session.created_at.isoformat() if session.created_at else None,
             last_used_at=session.last_used_at.isoformat() if session.last_used_at else None,
             expires_at=session.expires_at.isoformat() if session.expires_at else None,
-            remember_me=session.remember_me,
+            remember_me=bool(session.remember_me),
+            user_agent=session.user_agent,
+            ip_address=session.ip_address,
             revoked=bool(session.revoked_at),
             current=current_session_id == session.session_id,
         )
@@ -642,9 +721,7 @@ def logout_all(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    sessions = db.query(AuthSession).filter(AuthSession.user_id == current_user.id, AuthSession.revoked_at.is_(None)).all()
-    for session in sessions:
-        AuthService.revoke_session(db, session, reason="logout_all")
+    AuthService.revoke_user_sessions(db, current_user.id, "logout_all")
     current_user.failed_login_attempts = 0
     current_user.locked_until = None
     db.commit()
@@ -655,28 +732,29 @@ def logout_all(
 def request_password_reset(
     body: PasswordResetRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
-    user = db.query(User).filter(User.email == body.email).first()
-    if not user:
-        return {"message": "If the email exists, a reset link has been sent."}
+    enforce_rate_limit(request, "password-reset", limit=5, subject=body.email)
+    enforce_rate_limit(request, "password-reset-ip", limit=30)
+
+    # Same answer either way, so this cannot be used to find out who has an account.
+    answer = {"message": "If that email has an account, a reset link is on its way."}
+    user = AuthService.find_user_by_email(db, body.email)
+    if not user or not user.is_active:
+        return answer
 
     token = AuthService.create_password_reset_token(db, user)
-    db.commit()
-    
-    # Send email
-    from services.email_service import send_password_reset_email
-    email_sent = send_password_reset_email(user.email, token, user.full_name)
-    
-    # Development fallback - return URL if email not configured
-    if not email_sent and not os.getenv("RESEND_API_KEY"):
-        reset_url = f"{os.getenv('FRONTEND_URL', 'http://localhost:5173')}/reset-password?token={token}"
-        logging.info(f"Password reset URL (dev mode): {reset_url}")
-        return {"message": "Reset link generated (dev mode)", "reset_url": reset_url}
-
     _audit(db, action="auth.password_reset_requested", resource_type="user", org_id=user.org_id, user_id=user.id, request=request)
     db.commit()
-    return {"message": "If the email exists, a reset link has been sent."}
+
+    # Sent after the response, which also keeps response times equal.
+    background_tasks.add_task(send_password_reset_email, user.email, token, user.full_name)
+
+    # The link is the key to the account. Only ever return it on a developer's machine.
+    if IS_DEV and not os.getenv("RESEND_API_KEY"):
+        return {**answer, "reset_url": f"{FRONTEND_URL}/reset-password/{token}"}
+    return answer
 
 
 @router.post("/password-reset/confirm")
@@ -685,6 +763,7 @@ def confirm_password_reset(
     request: Request,
     db: Session = Depends(get_db),
 ):
+    enforce_rate_limit(request, "password-reset-confirm", limit=20)
     token_hash = AuthService.hash_token(body.token)
     reset_record = db.query(PasswordResetToken).filter(PasswordResetToken.token_hash == token_hash).first()
     if not reset_record or reset_record.used_at or reset_record.expires_at < datetime.utcnow():
@@ -704,9 +783,7 @@ def confirm_password_reset(
     user.locked_until = None
     reset_record.used_at = datetime.utcnow()
 
-    sessions = db.query(AuthSession).filter(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None)).all()
-    for session in sessions:
-        AuthService.revoke_session(db, session, reason="password_reset")
+    AuthService.revoke_user_sessions(db, user.id, "password_reset")
 
     _audit(db, action="auth.password_reset_completed", resource_type="user", org_id=user.org_id, user_id=user.id, request=request)
     db.commit()
@@ -715,13 +792,23 @@ def confirm_password_reset(
 
 @router.post("/verify-email/request")
 def request_email_verification(
+    request: Request,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if current_user.email_verified:
+        return {"message": "Your email is already verified"}
+    enforce_rate_limit(request, "verify-email", limit=5, subject=str(current_user.id))
     token = AuthService.create_email_verification_token(db, current_user)
     db.commit()
-    verification_url = f"{os.getenv('FRONTEND_URL', 'http://localhost:5173')}/verify-email/{token}"
-    return {"message": "Verification link generated", "verification_url": verification_url, "verification_token": token}
+    background_tasks.add_task(send_verification_email, current_user.email, token, current_user.full_name)
+
+    # Returning the link would let anyone "verify" an address they do not own.
+    answer = {"message": f"Verification link sent to {current_user.email}"}
+    if IS_DEV and not os.getenv("RESEND_API_KEY"):
+        answer["verification_url"] = f"{FRONTEND_URL}/verify-email/{token}"
+    return answer
 
 
 @router.post("/verify-email")

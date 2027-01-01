@@ -3,7 +3,6 @@
 def test_root_health_check(client):
     """Test root endpoint returns health info"""
     response = client.get("/")
-    print(f"Response: {response.status_code}, Body: {response.text}")
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "ok"
