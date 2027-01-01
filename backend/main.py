@@ -9,7 +9,6 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
-from mangum import Mangum
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -20,10 +19,9 @@ logging.basicConfig(
 )
 
 from config_env import APP_ENV, FRONTEND_URL
-from database import Base, engine, get_db, is_ephemeral, test_connection
-from middleware import setup_error_handlers
+from database import get_db, is_ephemeral, run_migrations, test_connection
 from middleware.csrf_protection import CSRFMiddleware
-from middleware.error_handler import RequestContextMiddleware
+from middleware.error_handler import RequestContextMiddleware, setup_error_handlers
 from middleware.rate_limiter import RateLimiterMiddleware
 from middleware.security_headers import SecurityHeadersMiddleware
 from routes import analytics, auth, billing, compliance, downloads, exports, orgs, reports, scans
@@ -35,10 +33,13 @@ VERSION = "3.1.0"
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Create missing tables. An unreachable database is logged, not fatal."""
+    """
+    Update the database schema. An unreachable database is logged, not fatal. A failed
+    migration stops the server, so a new version never runs on a schema it does not match.
+    """
     success, message = test_connection()
     if success:
-        Base.metadata.create_all(bind=engine)
+        run_migrations()
         logger.info("Database ready")
     else:
         logger.error("%s. Requests will return 503 until it is reachable.", message)
@@ -132,7 +133,3 @@ def readiness_probe(db: Session = Depends(get_db)):
         "database": "connected",
         "storage": "ephemeral" if is_ephemeral else "persistent",
     }
-
-
-# ── Serverless handler ───────────────────────────────────
-handler = Mangum(app, lifespan="off")

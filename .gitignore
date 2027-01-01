@@ -1,35 +1,32 @@
-# Environment variables
-backend/.env
-backend/.env.local
-frontend/.env.local
+# Settings and secrets. Only the examples, and the frontend files that hold a public address, are shared.
+.env
+.env.*
+!.env.example
+!frontend/.env.development
+!frontend/.env.production
+
+# Databases and scan results
+*.db
+scan_backup.json
+.cis-token
 
 # Python
-backend/__pycache__/
-backend/**/__pycache__/
-backend/*.pyc
-backend/.pytest_cache/
-backend/cis_audit.db
-backend/venv/
-backend/env/
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+build/
+dist/
+*.spec
 
 # Node
-frontend/node_modules/
-frontend/dist/
-frontend/.vite/
+node_modules/
+.vite/
 
-# IDEs
+# Editors, operating systems, tools
 .vscode/
 .idea/
-*.swp
-*.swo
-
-# OS
 .DS_Store
 Thumbs.db
-
-# Deployment
 .vercel/
-backend/downloads/*.exe
-
-# Test databases
-backend/test.db

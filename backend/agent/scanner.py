@@ -58,7 +58,10 @@ def get_ip_address():
 def get_os_version():
     """Return a readable version such as "11 (10.0.26100)" or "Ubuntu 24.04 LTS"."""
     if platform.system() == "Windows":
-        return f"{platform.release()} ({platform.version()})"
+        # Windows 11 still calls itself version 10. Only the build number tells them apart.
+        build = sys.getwindowsversion().build
+        release = "11" if platform.release() == "10" and build >= 22000 else platform.release()
+        return f"{release} ({platform.version()})"
     try:
         return platform.freedesktop_os_release()["PRETTY_NAME"]
     except (OSError, KeyError, AttributeError):

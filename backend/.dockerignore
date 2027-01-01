@@ -4,5 +4,4 @@
 **/__pycache__
 .pytest_cache
 venv
-agent/build
-agent/dist
+tests

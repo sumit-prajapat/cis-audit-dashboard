@@ -1,12 +1,15 @@
 """The scanner must never report a setting as passed or failed when it could not read it."""
+import importlib
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 
+import launcher
 import reporter
 from checks import linux
 
@@ -161,3 +164,31 @@ def test_upload_retries_only_when_safe(monkeypatch, answers, uploaded, calls):
     monkeypatch.setattr(reporter.time, "sleep", lambda seconds: None)
     assert reporter.send_results({}, [], token="t") is uploaded
     assert len(sent) == calls
+
+
+@pytest.mark.parametrize("uploaded, exit_code", [(True, 0), (False, 1)])
+def test_launcher_reports_a_failed_upload(monkeypatch, tmp_path, uploaded, exit_code):
+    """A scheduled task only sees the exit code."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CIS_TOKEN", "token")
+    monkeypatch.setattr(launcher, "run_checks", lambda: [{"check_id": "A", "status": "PASS", "severity": "low"}])
+    monkeypatch.setattr(launcher, "send_results", lambda *args: (uploaded, {"id": "1"} if uploaded else "API returned 401"))
+    monkeypatch.setattr(launcher.sys, "stdin", None)
+    monkeypatch.setattr(launcher.webbrowser, "open", lambda url: pytest.fail("opened a browser unattended"))
+
+    with pytest.raises(SystemExit) as stopped:
+        launcher.main()
+
+    assert stopped.value.code == exit_code
+    assert (tmp_path / "scan_backup.json").exists() is not uploaded
+
+
+@pytest.mark.parametrize("program", ["launcher", "scanner"])
+@pytest.mark.parametrize("build, name", [(19045, "10"), (22000, "11"), (26300, "11")])
+def test_windows_11_is_recognized(monkeypatch, program, build, name):
+    module = importlib.import_module(program)
+    monkeypatch.setattr(module.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(module.platform, "release", lambda: "10")
+    monkeypatch.setattr(module.platform, "version", lambda: f"10.0.{build}")
+    monkeypatch.setattr(module.sys, "getwindowsversion", lambda: SimpleNamespace(build=build), raising=False)
+    assert module.get_os_version() == f"{name} (10.0.{build})"

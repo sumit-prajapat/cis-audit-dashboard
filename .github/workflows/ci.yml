@@ -39,10 +39,10 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r requirements.txt pytest pytest-asyncio flake8
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r requirements-dev.txt
       - name: Lint
-        run: flake8 . --select=E9,F63,F7,F82 --show-source
+        run: flake8 . --select=E9,F --show-source
       - name: Tests on SQLite
         run: pytest -q
       - name: Tests on PostgreSQL
@@ -69,6 +69,13 @@ jobs:
           PYTHONUTF8: '1'
         run: |
           python -c "from checks.${{ matrix.system }} import run_${{ matrix.system }}_checks as run; results = run(); assert len(results) >= 19, len(results)"
+      - name: Build the downloadable program
+        working-directory: backend/agent
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          pip install -r requirements.txt pyinstaller
+          python build_launcher.py
 
   frontend:
     runs-on: ubuntu-latest

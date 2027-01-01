@@ -1,14 +1,15 @@
 """
-CIS Audit Launcher — Minimal one-click scanner
-This is a simplified version designed to be bundled as a portable executable.
-Automatically detects auth token from browser localStorage or environment.
+The downloadable scanner: one file that build_launcher.py turns into a program.
+The token comes from --token, CIS_TOKEN, a .cis-token file next to the program, or a question.
 """
 
+import argparse
 import platform
 import socket
 import json
 import sys
 import os
+import webbrowser
 from datetime import datetime
 
 # Keep going when the console cannot show an emoji, for example when output goes to a file
@@ -46,7 +47,10 @@ def get_ip_address():
 def get_os_version():
     """Return a readable version such as "11 (10.0.26100)" or "Ubuntu 24.04 LTS"."""
     if platform.system() == "Windows":
-        return f"{platform.release()} ({platform.version()})"
+        # Windows 11 still calls itself version 10. Only the build number tells them apart.
+        build = sys.getwindowsversion().build
+        release = "11" if platform.release() == "10" and build >= 22000 else platform.release()
+        return f"{release} ({platform.version()})"
     try:
         return platform.freedesktop_os_release()["PRETTY_NAME"]
     except (OSError, KeyError, AttributeError):
@@ -85,16 +89,8 @@ def calculate_score(results):
     return round((passed / total) * 100, 2)
 
 
-def get_token_from_browser():
-    """
-    Try to extract access_token from browser localStorage.
-    This works when the launcher is downloaded from the authenticated dashboard.
-    """
-    # On Windows, Chrome stores localStorage in:
-    # %LOCALAPPDATA%\Google\Chrome\User Data\Default\Local Storage\leveldb
-    # This is complex to parse, so we'll use a different approach:
-    # Pass token via command line or environment variable
-    
+def find_token():
+    """Return the token from the environment or a .cis-token file, or None."""
     # Check environment first
     token = os.getenv("CIS_TOKEN") or os.getenv("CIS_AUTH_TOKEN")
     if token:
@@ -141,7 +137,7 @@ def get_token_interactive():
     """Prompt user for token if not found."""
     print("\n❌ No authentication token found!")
     print("\nTo authenticate, either:")
-    print("  1. Download Launcher from dashboard (auto-authenticated)")
+    print("  1. Save the token as .cis-token next to this program")
     print("  2. Set CIS_TOKEN environment variable")
     print("  3. Pass --token flag")
     print("\nExample:")
@@ -151,7 +147,7 @@ def get_token_interactive():
     response = ask("Would you like to enter your token now? (y/n): ").lower()
     if response in ['y', 'yes']:
         print("\n📋 Paste your authentication token below:")
-        print("   (Get it from: Quick Scan page in dashboard)")
+        print('   (Get it from "Scan a device" in the dashboard)')
         print()
         token = ask("Token: ")
         if token:
@@ -182,13 +178,13 @@ def main():
     print("="*60)
     
     # Get authentication token
-    token = get_token_from_browser()
+    token = find_token()
     
     # If no token found, prompt user
     if not token:
         token = get_token_interactive()
         if not token:
-            print(f"\n⚠️  Cannot proceed without authentication.")
+            print("\n⚠️  Cannot proceed without authentication.")
             print(f"\n🌐 Get your token from: {DASHBOARD_URL}/quick-scan")
             print("\n" + "="*60)
             ask("\nPress Enter to exit...")
@@ -234,28 +230,21 @@ def main():
         scan_id = result.get('id', 'unknown')
         scan_score = result.get('score', score)
         print(f"✅ Success! Scan ID: {scan_id}")
-        print(f"\n🌐 View results:")
+        print("\n🌐 View results:")
         print(f"   {DASHBOARD_URL}/scans")
         print(f"\n📊 Your Score: {scan_score}%")
         print(f"   Passed: {passed} | Failed: {failed} | Warnings: {warned}")
         
-        print(f"\n⚠️  IMPORTANT:")
-        print(f"   • Make sure you're LOGGED IN to the dashboard")
-        print(f"   • Use the SAME account that you got this scanner token from")
-        print(f"   • If dashboard shows 0 devices, check you're logged in correctly")
+        print("\n⚠️  IMPORTANT:")
+        print("   • Make sure you're LOGGED IN to the dashboard")
+        print("   • Use the SAME account that you got this scanner token from")
+        print("   • If dashboard shows 0 devices, check you're logged in correctly")
         
-        # Try to open browser automatically to scans page
-        try:
-            import webbrowser
-            # Open directly to scans page (more reliable than /dashboard)
-            webbrowser.open(f"{DASHBOARD_URL}/scans")
-            print(f"\n✅ Dashboard opened in browser!")
-            print(f"   If page shows 0 devices, please LOGIN first at:")
-            print(f"   {DASHBOARD_URL}/login")
-        except Exception as e:
-            print(f"\n⚠️  Could not open browser automatically: {e}")
-            print(f"   Please open manually: {DASHBOARD_URL}/scans")
-            print(f"   (Make sure to login first!)")
+        # Only when someone is watching, not in a scheduled task. Output decides this as well,
+        # because Windows calls an empty input (NUL) a terminal.
+        watched = all(stream and stream.isatty() for stream in (sys.stdin, sys.stdout))
+        if watched and webbrowser.open(f"{DASHBOARD_URL}/scans"):
+            print("\n✅ Dashboard opened in your browser")
     else:
         print(f"❌ Upload failed: {result}")
         try:
@@ -272,20 +261,19 @@ def main():
     
     print("\n" + "="*60)
     ask("\nPress Enter to exit...")
+    sys.exit(0 if success else 1)
 
 
 if __name__ == "__main__":
-    # Support command line args
-    if len(sys.argv) > 1:
-        if "--token" in sys.argv:
-            idx = sys.argv.index("--token")
-            if idx + 1 < len(sys.argv):
-                os.environ["CIS_TOKEN"] = sys.argv[idx + 1]
-        if "--api-url" in sys.argv:
-            idx = sys.argv.index("--api-url")
-            if idx + 1 < len(sys.argv):
-                os.environ["CIS_API_URL"] = sys.argv[idx + 1]
-    
+    parser = argparse.ArgumentParser(description="Check this device and upload the results to the dashboard.")
+    parser.add_argument("--token", help='from the "Scan a device" page (or set CIS_TOKEN)')
+    parser.add_argument("--api-url", help="address of the API, when you host your own (or set CIS_API_URL)")
+    args = parser.parse_args()
+    if args.token:
+        os.environ["CIS_TOKEN"] = args.token
+    if args.api_url:
+        os.environ["CIS_API_URL"] = args.api_url
+
     try:
         main()
     except KeyboardInterrupt:

@@ -21,7 +21,6 @@ from config_env import SCANNER_TOKEN_HOURS, SECRET_KEY
 from models import (
     AuthSession,
     EmailVerificationToken,
-    Organization,
     PasswordResetToken,
     TokenBlacklist,
     User,

@@ -4,7 +4,7 @@ Enhanced with: RBAC, Audit Logging, Compliance Frameworks, Advanced Fields
 """
 from sqlalchemy import (
     Column, String, Integer, Boolean, DateTime, Float,
-    ForeignKey, Text, Enum as SAEnum, JSON, Index
+    ForeignKey, Text, JSON, Index
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship

@@ -7,7 +7,6 @@ We cover the most important Level 1 CIS controls.
 import subprocess
 import winreg  # built-in — Windows registry access
 import ctypes
-import sys
 
 
 # ── Helper ────────────────────────────────────────────────────────────
@@ -581,6 +580,6 @@ def run_windows_checks():
                 print(f"    ⚠️  Service check failed: {e}")
 
     print(f"\n  ✔ {len(results)} checks completed.")
-    print(f"  📊 These results are specific to THIS device's configuration.")
+    print("  📊 These results are specific to THIS device's configuration.")
     return results
 

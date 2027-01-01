@@ -8,12 +8,12 @@ from typing import List, Dict, Any
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter, A4
+from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
 from xml.sax.saxutils import escape
-from reportlab.lib.enums import TA_CENTER, TA_LEFT
+from reportlab.lib.enums import TA_CENTER
 
 
 def spreadsheet_safe(value: Any) -> Any:
@@ -108,7 +108,7 @@ class ExportService:
         )
         
         # Title
-        story.append(Paragraph(f"Security Compliance Report", title_style))
+        story.append(Paragraph("Security Compliance Report", title_style))
         story.append(Paragraph(f"<b>{escape(org_name)}</b>", styles['Normal']))
         story.append(Spacer(1, 0.3*inch))
         

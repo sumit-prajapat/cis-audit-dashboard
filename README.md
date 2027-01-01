@@ -24,10 +24,13 @@ frontend/             React website (Vite, Tailwind CSS)
 backend/              FastAPI server
   routes/             API endpoints
   services/           Business logic
+  middleware/         Rate limits, security headers, error responses
+  alembic/            Database migrations, applied when the server starts
   agent/              The scanner
-  config/             docker-compose.yml for running everything locally
+  downloads/          The built scanner that the website offers
+  config/             render.yaml (deployment), docker-compose.yml (run everything locally)
+  docs/OPERATIONS.md  Deployment, backups, secrets, troubleshooting
   tests/
-render.yaml           Backend deployment
 .github/workflows/    Tests, and a ping that keeps the free server awake
 ```
 
@@ -49,7 +52,7 @@ Without Docker you need Python 3.11 and Node.js 20.19 or later.
 cd backend
 python -m venv venv
 source venv/bin/activate        # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 cp .env.example .env            # then set the values below
 uvicorn main:app --reload
 
@@ -79,33 +82,31 @@ To run the scanner from source or on a schedule:
 ```bash
 cd backend/agent
 pip install -r requirements.txt
-CIS_TOKEN=<token> python scanner.py --api-url https://cis-audit-api.onrender.com
+CIS_TOKEN=<token> python scanner.py
 ```
 
-After changing anything in `backend/agent`, build the Windows program again on a Windows computer with `python build_launcher.py`, and copy it to `backend/downloads/`.
+After changing anything in `backend/agent`, build the Windows program again on a Windows computer. This replaces the file in `backend/downloads/`:
+
+```bash
+cd backend/agent
+pip install -r requirements.txt pyinstaller
+python build_launcher.py
+```
+
+## Change the database
+
+Edit `backend/models.py`, then create a migration and read it before you commit it:
+
+```bash
+cd backend
+python -m alembic revision --autogenerate -m "add device owner"
+```
+
+The server applies new migrations when it starts. A test fails when the models and the migrations differ.
 
 ## Deploy
 
-### Backend on Render
-
-Create a service from `render.yaml` and set these variables:
-
-| Variable | Required | Notes |
-|---|---|---|
-| `DATABASE_URL` | Yes | A persistent PostgreSQL database. SQLite in `/tmp` loses every account and scan whenever Render restarts the service. |
-| `SECRET_KEY` | Yes | Create one with `python backend/generate_secret.py`. The server does not start without it. |
-| `FRONTEND_URL` | Yes | Address of the website. Used in emails. |
-| `ALLOWED_ORIGINS` | Yes | The same address, for CORS. |
-| `RESEND_API_KEY`, `FROM_EMAIL` | For email | Without them, password reset emails are not sent. |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_*` | For paid plans | Setting the Stripe key also switches device limits on. |
-
-All settings are described in `backend/.env.example`.
-
-`https://<your-api>/health/ready` answers with `"storage": "persistent"` when the database keeps its data.
-
-### Website on Vercel
-
-Set the root directory to `frontend`. The API address comes from `frontend/.env.production`. `frontend/vercel.json` must stay: without its rewrite rule, every address except the home page returns 404.
+The API runs on Render and the website on Vercel. See [backend/docs/OPERATIONS.md](backend/docs/OPERATIONS.md).
 
 ## Tests
 

@@ -74,8 +74,6 @@ def get_billing_status(
         Device.org_id == org.id, Device.is_active == True
     ).count()
 
-    plan_info = PLANS.get(org.plan, PLANS["free"])
-
     return {
         "plan":                    org.plan,
         "plan_label":              org.get_plan_label(),

@@ -10,6 +10,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -106,3 +108,13 @@ def test_connection():
 
 
 test_connection.__test__ = False  # keep pytest from collecting this helper
+
+
+def run_migrations():
+    """Bring the database to the newest schema. Safe when several servers start at once."""
+    config = Config(str(Path(__file__).with_name("alembic.ini")))
+    with engine.begin() as connection:
+        if is_postgres:
+            connection.execute(text("SELECT pg_advisory_xact_lock(7246513)"))
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
