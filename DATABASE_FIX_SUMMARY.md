@@ -8,7 +8,7 @@ Your CIS Audit Dashboard deployment is **99% working** except for database conne
 
 ```
 ERROR:database:❌ Database engine creation/test failed: 
-(psycopg.OperationalError) failed to resolve host 'dpg-da3uli2jobas739qsmjg-a': 
+(psycopg.OperationalError) failed to resolve host 'dpg-XXXXX-a': 
 [Errno -2] Name or service not known
 ```
 
@@ -16,14 +16,14 @@ ERROR:database:❌ Database engine creation/test failed:
 
 **DATABASE_URL has incomplete hostname:**
 ```
-postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit
+postgresql://cisadmin:XXX@dpg-XXXXX-a:5432/cisaudit
                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                             ❌ Missing .render.com domain suffix
 ```
 
 **Should be:**
 ```
-postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a.oregon-postgres.render.com:5432/cisaudit
+postgresql://cisadmin:XXX@dpg-XXXXX-a.oregon-postgres.render.com:5432/cisaudit
                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                             ✅ Complete hostname with full domain
 ```
@@ -147,7 +147,7 @@ I've created **comprehensive guides** to fix this permanently:
 ### Backend (Render) - Already Set
 
 ```bash
-✅ SECRET_KEY = FbbFxR1_YzgypIekvXE4YDg99UxWKYSHiez2gAC_IQ...
+✅ SECRET_KEY = your-secret-key
 ✅ FRONTEND_URL = https://cis-audit-dashboard.vercel.app
 ✅ ALLOWED_ORIGINS = https://cis-audit-dashboard.vercel.app
 ✅ APP_ENV = production
@@ -155,7 +155,7 @@ I've created **comprehensive guides** to fix this permanently:
 ✅ COOKIE_SAMESITE = lax
 ✅ PYTHON_VERSION = 3.11.0
 
-❌ DATABASE_URL = postgresql://...@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit (INCOMPLETE)
+❌ DATABASE_URL = postgresql://...@dpg-XXXXX-a:5432/cisaudit (INCOMPLETE)
    → Needs update with complete hostname
 ```
 

@@ -6,15 +6,15 @@ Based on your logs, here's what's wrong:
 
 ### Current DATABASE_URL (Broken)
 ```
-postgresql://cisadmin:QYWQYdhIZGF26EEA8wFt@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit
+postgresql://cisadmin:YOUR_PASSWORD@dpg-XXXXX-a:5432/cisaudit
                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                                             ❌ INCOMPLETE HOSTNAME
 ```
 
 ### What's Missing
-The hostname `dpg-da3uli2jobas739qsmjg-a` is **incomplete**. It should be:
+The hostname `dpg-XXXXX-a` is **incomplete**. It should be:
 ```
-dpg-da3uli2jobas739qsmjg-a.oregon-postgres.render.com
+dpg-XXXXX-a.oregon-postgres.render.com
                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                           ✅ COMPLETE HOSTNAME
 ```
@@ -28,7 +28,7 @@ dpg-da3uli2jobas739qsmjg-a.oregon-postgres.render.com
 1. **Database was deleted**: Render free tier PostgreSQL expires after 90 days
 2. **Database was never fully created**: Setup was interrupted
 3. **Wrong URL copied**: You copied partial URL instead of complete "Internal Database URL"
-4. **Old database**: The database `dpg-da3uli2jobas739qsmjg-a` no longer exists
+4. **Old database**: The database `dpg-XXXXX-a` no longer exists
 
 ---
 
@@ -145,7 +145,7 @@ postgresql://cisadmin:PqR456@dpg-pqr456-a.frankfurt-postgres.render.com:5432/cis
 postgresql://cisadmin:XXX@dpg-abc123-a:5432/cisaudit
 
 # ❌ Incomplete hostname
-postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit
+postgresql://cisadmin:XXX@dpg-XXXXX-a:5432/cisaudit
 
 # ❌ Using localhost
 postgresql://cisadmin:XXX@localhost:5432/cisaudit
@@ -159,7 +159,7 @@ postgresql://cisadmin:XXX@127.0.0.1:5432/cisaudit
 ## Database URL Anatomy
 
 ```
-postgresql://cisadmin:QYWQYdhIZGF26EEA8wFt@dpg-ct3r1b2j1k6c73abcd12-a.oregon-postgres.render.com:5432/cisaudit
+postgresql://cisadmin:YOUR_PASSWORD@dpg-ct3r1b2j1k6c73abcd12-a.oregon-postgres.render.com:5432/cisaudit
 │          │        │                      │                              │                             │    │
 │          │        │                      │                              │                             │    └─ Database name
 │          │        │                      │                              │                             └─ Port

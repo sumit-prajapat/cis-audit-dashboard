@@ -8,7 +8,7 @@ Your Render backend's `DATABASE_URL` environment variable is **incomplete** or p
 
 Current URL format (incomplete):
 ```
-postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit
+postgresql://cisadmin:XXX@dpg-XXXXX-a:5432/cisaudit
 ```
 
 Missing: `.render.com` or `.oregon-postgres.render.com` at the end of the host!
@@ -136,7 +136,7 @@ To see **exact error** from backend:
 
 ### Error 1: Host resolution failed
 ```
-failed to resolve host: dpg-da3uli2jobas739qsmjg-a
+failed to resolve host: dpg-XXXXX-a
 ```
 **Cause**: DATABASE_URL missing `.render.com` suffix  
 **Fix**: Use Solution 1 (SQLite) or Solution 2 (PostgreSQL with complete URL)

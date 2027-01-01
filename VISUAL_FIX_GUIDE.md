@@ -30,7 +30,7 @@
 2. Find the one labeled **"DATABASE_URL"**
 3. Current value should be something like:
    ```
-   postgresql://cisadmin:QYWQYdhIZGF26EEA8wFt@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit
+   postgresql://cisadmin:YOUR_PASSWORD@dpg-XXXXX-a:5432/cisaudit
    ```
 
 ![DATABASE_URL Variable](https://i.imgur.com/placeholder.png)

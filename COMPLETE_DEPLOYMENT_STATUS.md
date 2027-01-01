@@ -15,9 +15,9 @@
 
 ### ❌ What's Broken
 - ❌ **DATABASE_URL is pointing to non-existent PostgreSQL host**
-  - Current: `postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit`
-  - Problem: Host `dpg-da3uli2jobas739qsmjg-a` is incomplete (missing `.render.com` suffix)
-  - Error: `failed to resolve host 'dpg-da3uli2jobas739qsmjg-a': [Errno -2] Name or service not known`
+  - Current: `postgresql://cisadmin:XXX@dpg-XXXXX-a:5432/cisaudit`
+  - Problem: Host `dpg-XXXXX-a` is incomplete (missing `.render.com` suffix)
+  - Error: `failed to resolve host 'dpg-XXXXX-a': [Errno -2] Name or service not known`
 
 - ❌ **User registration failing**
   - Frontend shows: "Database operation failed"
@@ -137,8 +137,8 @@ INFO:     Uvicorn running on http://0.0.0.0:10000
 
 ### Backend (Render)
 ```
-DATABASE_URL = postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit (BROKEN - NEEDS FIX)
-SECRET_KEY = FbbFxR1_YzgypIekvXE4YDg99UxWKYSHiez2gAC_IQ... (WORKING)
+DATABASE_URL = postgresql://cisadmin:XXX@dpg-XXXXX-a:5432/cisaudit (BROKEN - NEEDS FIX)
+SECRET_KEY = your-secret-key (WORKING)
 FRONTEND_URL = https://cis-audit-dashboard.vercel.app (WORKING)
 ALLOWED_ORIGINS = https://cis-audit-dashboard.vercel.app (WORKING)
 APP_ENV = production (WORKING)

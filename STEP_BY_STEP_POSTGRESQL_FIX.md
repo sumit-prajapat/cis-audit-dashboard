@@ -397,7 +397,7 @@ Make sure these are set correctly in **Render → cis-audit-api → Environment*
 DATABASE_URL=postgresql://cisadmin:XXX@dpg-XXX-a.oregon-postgres.render.com:5432/cisaudit
 
 # ✅ These should already be set (don't change)
-SECRET_KEY=FbbFxR1_YzgypIekvXE4YDg99UxWKYSHiez2gAC_IQ...
+SECRET_KEY=your-secret-key
 FRONTEND_URL=https://cis-audit-dashboard.vercel.app
 ALLOWED_ORIGINS=https://cis-audit-dashboard.vercel.app
 APP_ENV=production

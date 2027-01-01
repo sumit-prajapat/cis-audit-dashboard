@@ -1,7 +1,7 @@
 # 🚨 URGENT: Fix Database Connection for Demo (5 Minutes)
 
 ## Problem
-Your Render PostgreSQL database is not accessible (host `dpg-da3uli2jobas739qsmjg-a` is incomplete).
+Your Render PostgreSQL database is not accessible (host `dpg-XXXXX-a` is incomplete).
 
 ## IMMEDIATE SOLUTION: Switch to SQLite
 

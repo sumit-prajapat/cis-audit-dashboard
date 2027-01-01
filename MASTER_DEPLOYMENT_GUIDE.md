@@ -115,17 +115,17 @@ https://cis-audit-dashboard.vercel.app/register → Register user → Should wor
 
 Your current DATABASE_URL is:
 ```
-postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit
+postgresql://cisadmin:XXX@dpg-XXXXX-a:5432/cisaudit
                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                             ❌ INCOMPLETE HOSTNAME
 ```
 
-The hostname `dpg-da3uli2jobas739qsmjg-a` is missing the domain suffix.
+The hostname `dpg-XXXXX-a` is missing the domain suffix.
 
 ### What It Should Be
 
 ```
-postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a.oregon-postgres.render.com:5432/cisaudit
+postgresql://cisadmin:XXX@dpg-XXXXX-a.oregon-postgres.render.com:5432/cisaudit
                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                             ✅ COMPLETE HOSTNAME WITH DOMAIN
 ```
@@ -324,7 +324,7 @@ After setup, verify these work:
 DATABASE_URL=postgresql://cisadmin:XXX@dpg-XXX-a.oregon-postgres.render.com:5432/cisaudit
 
 # ✅ Already set (don't change)
-SECRET_KEY=FbbFxR1_YzgypIekvXE4YDg99UxWKYSHiez2gAC_IQ...
+SECRET_KEY=your-secret-key
 FRONTEND_URL=https://cis-audit-dashboard.vercel.app
 ALLOWED_ORIGINS=https://cis-audit-dashboard.vercel.app
 APP_ENV=production

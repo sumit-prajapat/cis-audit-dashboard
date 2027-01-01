@@ -13,7 +13,7 @@ Click: **cis-audit-api** → **Environment**
 ### 3. Edit DATABASE_URL
 Change from:
 ```
-postgresql://cisadmin:QYWQYdhIZGF26EEA8wFt@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit
+postgresql://cisadmin:YOUR_PASSWORD@dpg-XXXXX-a:5432/cisaudit
 ```
 
 To:
@@ -67,7 +67,7 @@ Password: DemoPassword123!
 **Bad Backend Logs:**
 ```
 ❌ ERROR:database:❌ Database engine creation/test failed
-❌ failed to resolve host 'dpg-da3uli2jobas739qsmjg-a'
+❌ failed to resolve host 'dpg-XXXXX-a'
 ❌ Name or service not known
 ```
 

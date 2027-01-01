@@ -22,7 +22,7 @@
 #### If you see this (BAD - needs fix):
 ```
 ❌ ERROR:database:❌ Database engine creation/test failed
-❌ failed to resolve host 'dpg-da3uli2jobas739qsmjg-a'
+❌ failed to resolve host 'dpg-XXXXX-a'
 ```
 → **DATABASE_URL is broken! Follow URGENT_DATABASE_FIX.md**
 
@@ -56,7 +56,7 @@ postgresql://...@dpg-XXXXX-a.oregon-postgres.render.com:5432/cisaudit
 
 #### Option C: Starts with `postgresql://` but MISSING domain
 ```
-postgresql://...@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit
+postgresql://...@dpg-XXXXX-a:5432/cisaudit
                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                  Missing .render.com
 ```

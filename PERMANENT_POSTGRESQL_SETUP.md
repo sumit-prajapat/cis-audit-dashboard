@@ -285,7 +285,7 @@ Make sure all these are set in Render:
 DATABASE_URL=postgresql://cisadmin:XXX@dpg-XXX-a.oregon-postgres.render.com:5432/cisaudit
 
 # Security (✅ Already set)
-SECRET_KEY=FbbFxR1_YzgypIekvXE4YDg99UxWKYSHiez2gAC_IQ...
+SECRET_KEY=your-secret-key
 ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=15
 REFRESH_TOKEN_EXPIRE_DAYS=7
@@ -366,7 +366,7 @@ dpg-xyz789pqr012-a.frankfurt-postgres.render.com
 
 ❌ **Incorrect** (incomplete):
 ```
-dpg-da3uli2jobas739qsmjg-a  ← Missing .render.com
+dpg-XXXXX-a  ← Missing .render.com
 localhost
 127.0.0.1
 ```

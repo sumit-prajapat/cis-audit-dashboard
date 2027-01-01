@@ -86,7 +86,7 @@ Replace `YOUR-BACKEND-URL` with your actual Render backend URL.
 
 **❌ Problem: Incomplete PostgreSQL URL**
 ```
-postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit
+postgresql://cisadmin:XXX@dpg-XXXXX-a:5432/cisaudit
 ```
 Missing `.render.com` or `.oregon-postgres.render.com` suffix!
 

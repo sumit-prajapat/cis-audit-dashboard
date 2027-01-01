@@ -113,14 +113,14 @@ Should return:
 
 Your current DATABASE_URL is:
 ```
-postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a:5432/cisaudit
+postgresql://cisadmin:XXX@dpg-XXXXX-a:5432/cisaudit
 ```
 
-**Problem**: Hostname `dpg-da3uli2jobas739qsmjg-a` is incomplete!
+**Problem**: Hostname `dpg-XXXXX-a` is incomplete!
 
 **Should be**:
 ```
-postgresql://cisadmin:XXX@dpg-da3uli2jobas739qsmjg-a.oregon-postgres.render.com:5432/cisaudit
+postgresql://cisadmin:XXX@dpg-XXXXX-a.oregon-postgres.render.com:5432/cisaudit
                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                             Missing this part!
 ```
