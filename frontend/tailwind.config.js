@@ -1,25 +1,29 @@
+// Colors are CSS variables (see src/index.css), so one class works in the light and dark theme.
+const token = name => `rgb(var(--${name}) / <alpha-value>)`
+
 /** @type {import('tailwindcss').Config} */
 export default {
-  content: ["./index.html", "./src/**/*.{js,jsx}"],
+  content: ['./index.html', './src/**/*.{js,jsx}'],
   theme: {
     extend: {
-      fontFamily: {
-        mono: ['"JetBrains Mono"', 'monospace'],
-        sans: ['"DM Sans"', 'sans-serif'],
-      },
+      fontFamily: { sans: ['"Public Sans Variable"', 'system-ui', 'sans-serif'] },
       colors: {
-        bg:      '#0a0e1a',
-        surface: '#111827',
-        card:    '#1a2235',
-        border:  '#1e2d45',
-        accent:  '#00ff88',
-        cyan:    '#00d4ff',
-        red:     '#ff4566',
-        yellow:  '#ffc940',
-        muted:   '#4a6080',
-        text:    '#e2e8f0',
-      }
-    }
+        page: token('page'),
+        panel: token('panel'),
+        sunken: token('sunken'),
+        line: token('line'),
+        ink: token('ink'),
+        soft: token('soft'),
+        accent: { DEFAULT: token('accent'), ink: token('accent-ink') },
+        rail: { DEFAULT: token('rail'), ink: token('rail-ink'), soft: token('rail-soft'), active: token('rail-active') },
+        // Text and marks that carry a result. Always paired with a word or an icon.
+        pass: { DEFAULT: token('pass'), mark: token('pass-mark') },
+        warn: { DEFAULT: token('warn'), mark: token('warn-mark') },
+        fail: { DEFAULT: token('fail'), mark: token('fail-mark') },
+        skip: { DEFAULT: token('soft'), mark: token('skip-mark') },
+      },
+      maxWidth: { prose: '68ch' },
+    },
   },
-  plugins: []
+  plugins: [],
 }

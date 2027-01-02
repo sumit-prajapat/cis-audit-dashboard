@@ -1,7 +1,6 @@
 """
 test_models.py - Database model tests
 """
-import pytest
 from models import Organization, User, Device, Scan, PLANS
 
 

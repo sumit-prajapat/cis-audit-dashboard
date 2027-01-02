@@ -1,22 +1,25 @@
 """Email service using Resend API"""
 import os
 import logging
+from html import escape
 from typing import Optional
 import resend
+
+from config_env import FRONTEND_URL, IS_DEV
 
 logger = logging.getLogger(__name__)
 
 # Configure Resend
 resend.api_key = os.getenv("RESEND_API_KEY", "")
 FROM_EMAIL = os.getenv("FROM_EMAIL", "noreply@cisaudit.com")
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 
 
 def send_email(to: str, subject: str, html: str) -> bool:
     """Send email via Resend"""
     if not resend.api_key:
-        logger.warning(f"Email not sent (no API key): {subject} to {to}")
-        logger.info(f"Email content:\n{html}")
+        logger.warning("Email not sent because RESEND_API_KEY is not set: %s", subject)
+        if IS_DEV:  # the body holds login links, so it must never reach production logs
+            logger.info("Email content:\n%s", html)
         return False
     
     try:
@@ -26,16 +29,16 @@ def send_email(to: str, subject: str, html: str) -> bool:
             "subject": subject,
             "html": html
         })
-        logger.info(f"Email sent successfully to {to}")
+        logger.info("Email sent: %s", subject)
         return True
     except Exception as e:
-        logger.error(f"Failed to send email to {to}: {e}")
+        logger.error("Failed to send email %r: %s", subject, e)
         return False
 
 
 def send_password_reset_email(email: str, token: str, user_name: Optional[str] = None) -> bool:
     """Send password reset email"""
-    reset_link = f"{FRONTEND_URL}/reset-password?token={token}"
+    reset_link = f"{FRONTEND_URL}/reset-password/{token}"
     
     html = f"""
     <!DOCTYPE html>
@@ -58,13 +61,13 @@ def send_password_reset_email(email: str, token: str, user_name: Optional[str] =
             </div>
             <div class="content">
                 <h2>Password Reset Request</h2>
-                <p>Hello{f" {user_name}" if user_name else ""},</p>
+                <p>Hello{f" {escape(user_name)}" if user_name else ""},</p>
                 <p>We received a request to reset your password. Click the button below to create a new password:</p>
                 <p style="text-align: center;">
                     <a href="{reset_link}" class="button">Reset Password</a>
                 </p>
                 <p>Or copy this link: <br><code>{reset_link}</code></p>
-                <p><strong>This link expires in 1 hour.</strong></p>
+                <p><strong>This link expires in 30 minutes.</strong></p>
                 <p>If you didn't request this, please ignore this email.</p>
             </div>
             <div class="footer">
@@ -81,7 +84,7 @@ def send_password_reset_email(email: str, token: str, user_name: Optional[str] =
 
 def send_verification_email(email: str, token: str, user_name: Optional[str] = None) -> bool:
     """Send email verification"""
-    verify_link = f"{FRONTEND_URL}/verify-email?token={token}"
+    verify_link = f"{FRONTEND_URL}/verify-email/{token}"
     
     html = f"""
     <!DOCTYPE html>
@@ -104,7 +107,7 @@ def send_verification_email(email: str, token: str, user_name: Optional[str] = N
             </div>
             <div class="content">
                 <h2>Verify Your Email</h2>
-                <p>Hello{f" {user_name}" if user_name else ""},</p>
+                <p>Hello{f" {escape(user_name)}" if user_name else ""},</p>
                 <p>Thank you for registering! Please verify your email address by clicking the button below:</p>
                 <p style="text-align: center;">
                     <a href="{verify_link}" class="button">Verify Email</a>
@@ -126,7 +129,9 @@ def send_verification_email(email: str, token: str, user_name: Optional[str] = N
 
 def send_team_invite_email(email: str, token: str, org_name: str, invited_by: str, role: str) -> bool:
     """Send team invitation email"""
-    invite_link = f"{FRONTEND_URL}/accept-invite?token={token}"
+    invite_link = f"{FRONTEND_URL}/invite/{token}"
+    safe_org, safe_inviter = escape(org_name), escape(invited_by)
+    role_label = escape(role.replace("_", " ").title())
     
     html = f"""
     <!DOCTYPE html>
@@ -150,11 +155,11 @@ def send_team_invite_email(email: str, token: str, org_name: str, invited_by: st
             </div>
             <div class="content">
                 <h2>You're Invited!</h2>
-                <p><strong>{invited_by}</strong> has invited you to join their organization on CIS Audit Dashboard.</p>
+                <p><strong>{safe_inviter}</strong> has invited you to join their organization on CIS Audit Dashboard.</p>
                 
                 <div class="info-box">
-                    <strong>Organization:</strong> {org_name}<br>
-                    <strong>Your Role:</strong> {role.title()}
+                    <strong>Organization:</strong> {safe_org}<br>
+                    <strong>Your Role:</strong> {role_label}
                 </div>
                 
                 <p>Click the button below to accept the invitation:</p>
@@ -162,7 +167,7 @@ def send_team_invite_email(email: str, token: str, org_name: str, invited_by: st
                     <a href="{invite_link}" class="button">Accept Invitation</a>
                 </p>
                 <p>Or copy this link: <br><code>{invite_link}</code></p>
-                <p><strong>This invitation expires in 7 days.</strong></p>
+                <p><strong>This invitation expires in 3 days.</strong></p>
             </div>
             <div class="footer">
                 <p>CIS Audit & Compliance Dashboard</p>

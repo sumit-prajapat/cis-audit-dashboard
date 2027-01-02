@@ -1,58 +1,93 @@
-import { AreaChart, Area, XAxis, YAxis, Tooltip,
-         ResponsiveContainer, ReferenceLine, CartesianGrid } from 'recharts'
+import { useEffect, useRef, useState } from 'react'
+import { formatDate } from '../lib/format'
 
-const CustomTooltip = ({ active, payload, label }) => {
-  if (!active || !payload?.length) return null
-  const v = payload[0].value
-  const color = v >= 80 ? '#00ff88' : v >= 60 ? '#ffc940' : '#ff4566'
+const HEIGHT = 220
+const PAD = { top: 16, right: 48, bottom: 28, left: 46 }
+const TICKS = [0, 25, 50, 75, 100]
+
+/** One percentage over time. `points` is [{date, value, note}]. A null value leaves a gap. */
+export default function TrendChart({ points, label }) {
+  const box = useRef(null)
+  const [width, setWidth] = useState(0)
+  const [active, setActive] = useState(null)
+
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width))
+    observer.observe(box.current)
+    return () => observer.disconnect()
+  }, [])
+
+  const plotWidth = Math.max(0, width - PAD.left - PAD.right)
+  const plotHeight = HEIGHT - PAD.top - PAD.bottom
+  const start = new Date(points[0].date).getTime()
+  const span = new Date(points[points.length - 1].date).getTime() - start
+  const x = point => PAD.left + (span ? (new Date(point.date).getTime() - start) / span : 0.5) * plotWidth
+  const y = value => PAD.top + (1 - value / 100) * plotHeight
+
+  const known = points.filter(point => point.value != null)
+  const last = known[known.length - 1]
+  const line = known.map((point, i) => `${i ? 'L' : 'M'}${x(point).toFixed(1)},${y(point.value).toFixed(1)}`).join('')
+  const dateTicks = points.length < 3 || width < 420
+    ? [...new Set([points[0], points[points.length - 1]])]
+    : [0, 1, 2, 3].map(i => points[Math.round(i * (points.length - 1) / 3)]).filter((p, i, all) => all.indexOf(p) === i)
+
+  const pick = clientX => {
+    const offset = clientX - box.current.getBoundingClientRect().left
+    setActive(known.reduce((best, point) => (Math.abs(x(point) - offset) < Math.abs(x(best) - offset) ? point : best)))
+  }
+  const onKeyDown = event => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key]
+    if (!step) return
+    event.preventDefault()
+    const index = active ? known.indexOf(active) + step : known.length - 1
+    setActive(known[Math.min(known.length - 1, Math.max(0, index))])
+  }
+
   return (
-    <div style={{ background:'#111827', border:'1px solid #1a2640', borderRadius:8,
-      padding:'10px 16px', fontFamily:'JetBrains Mono' }}>
-      <div style={{ fontSize:10, color:'#4a6080', marginBottom:4 }}>{label}</div>
-      <div style={{ fontSize:18, fontWeight:800, color }}>{v}%</div>
+    <div>
+      <div ref={box} className="relative touch-pan-y rounded" style={{ height: HEIGHT }} tabIndex={0} role="img"
+        aria-label={`${label}. ${formatDate(known[0].date)}: ${Math.round(known[0].value)}%. ${formatDate(last.date)}: ${Math.round(last.value)}%. Use the arrow keys to read each day.`}
+        onPointerMove={event => pick(event.clientX)} onPointerDown={event => pick(event.clientX)} onPointerLeave={() => setActive(null)}
+        onKeyDown={onKeyDown} onBlur={() => setActive(null)}>
+        {width > 0 && (
+          <svg width={width} height={HEIGHT} className="block" aria-hidden>
+            {TICKS.map(tick => (
+              <g key={tick}>
+                <line x1={PAD.left} x2={width - PAD.right} y1={y(tick)} y2={y(tick)} className="stroke-line" />
+                <text x={PAD.left - 8} y={y(tick)} dy="0.35em" textAnchor="end" className="num fill-soft text-xs">{tick}%</text>
+              </g>
+            ))}
+            {dateTicks.map((point, i) => (
+              <text key={point.date} x={x(point)} y={HEIGHT - 8} className="fill-soft text-xs"
+                textAnchor={dateTicks.length === 1 ? 'middle' : i === 0 ? 'start' : i === dateTicks.length - 1 ? 'end' : 'middle'}>
+                {new Date(point.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })}
+              </text>
+            ))}
+            {known.length > 1 && <path d={`${line}L${x(last)},${y(0)}L${x(known[0])},${y(0)}Z`} className="fill-accent/10" />}
+            <path d={line} className="stroke-accent" fill="none" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+            {active && <line x1={x(active)} x2={x(active)} y1={PAD.top} y2={y(0)} className="stroke-soft" />}
+            <circle cx={x(active || last)} cy={y((active || last).value)} r="5" strokeWidth="2" className="fill-accent stroke-panel" />
+            {!active && <text x={x(last) + 10} y={y(last.value)} dy="0.35em" className="num fill-ink text-sm font-semibold">{Math.round(last.value)}%</text>}
+          </svg>
+        )}
+        {active && (
+          <div className="pointer-events-none absolute top-1 z-10 w-44 rounded-md border border-line bg-panel px-3 py-2 text-sm shadow-md"
+            style={{ left: Math.min(Math.max(0, x(active) + 12), Math.max(0, width - 180)), ...(x(active) + 190 > width && { left: Math.max(0, x(active) - 188) }) }}>
+            <div className="num font-semibold">{Math.round(active.value)}%</div>
+            <div className="text-soft">{formatDate(active.date)}</div>
+            {active.note && <div className="text-soft">{active.note}</div>}
+          </div>
+        )}
+      </div>
+      <details className="mt-3 text-sm">
+        <summary className="w-fit cursor-pointer text-soft hover:text-ink">Show as table</summary>
+        <div className="mt-2 max-h-56 overflow-auto">
+          <table className="table">
+            <thead><tr><th>Date</th><th>{label}</th></tr></thead>
+            <tbody>{[...known].reverse().map(point => <tr key={point.date}><td>{formatDate(point.date)}</td><td className="num">{Math.round(point.value)}%</td></tr>)}</tbody>
+          </table>
+        </div>
+      </details>
     </div>
-  )
-}
-
-export default function TrendChart({ scans = [], height = 180 }) {
-  const data = scans.slice().reverse().map(s => ({
-    date:  new Date(s.scanned_at).toLocaleDateString('en-US', { month:'short', day:'numeric' }),
-    score: Math.round(s.score),
-  }))
-
-  if (data.length === 0) return (
-    <div style={{ height, display:'flex', alignItems:'center', justifyContent:'center',
-      color:'#4a6080', fontFamily:'JetBrains Mono', fontSize:12 }}>
-      No scan history yet
-    </div>
-  )
-
-  return (
-    <ResponsiveContainer width="100%" height={height}>
-      <AreaChart data={data} margin={{ top:10, right:10, left:-20, bottom:0 }}>
-        <defs>
-          <linearGradient id="scoreGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="5%"  stopColor="#00ff88" stopOpacity={0.25}/>
-            <stop offset="95%" stopColor="#00ff88" stopOpacity={0}/>
-          </linearGradient>
-        </defs>
-        <CartesianGrid strokeDasharray="3 3" stroke="#1a264022" vertical={false}/>
-        <XAxis dataKey="date"
-          tick={{ fontFamily:'JetBrains Mono', fontSize:10, fill:'#4a6080' }}
-          axisLine={false} tickLine={false}/>
-        <YAxis domain={[0,100]}
-          tick={{ fontFamily:'JetBrains Mono', fontSize:10, fill:'#4a6080' }}
-          axisLine={false} tickLine={false}/>
-        <Tooltip content={<CustomTooltip/>}/>
-        <ReferenceLine y={80} stroke="#00ff8825" strokeDasharray="4 4" label={{ value:'TARGET', fill:'#00ff8850', fontSize:9, fontFamily:'JetBrains Mono' }}/>
-        <Area
-          type="monotone" dataKey="score"
-          stroke="#00ff88" strokeWidth={2}
-          fill="url(#scoreGrad)"
-          dot={{ fill:'#00ff88', r:4, strokeWidth:0 }}
-          activeDot={{ r:6, fill:'#00ff88', stroke:'#080c17', strokeWidth:2 }}
-        />
-      </AreaChart>
-    </ResponsiveContainer>
   )
 }

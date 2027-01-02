@@ -4,29 +4,31 @@ Authentication and authorization business logic.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import secrets
 import uuid
 from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
-from dotenv import load_dotenv
 from jose import JWTError, jwt
 from passlib.context import CryptContext
+from sqlalchemy import func
 from sqlalchemy.orm import Session
+
+from config_env import SCANNER_TOKEN_HOURS, SECRET_KEY
 
 from models import (
     AuthSession,
     EmailVerificationToken,
-    Organization,
     PasswordResetToken,
     TokenBlacklist,
     User,
 )
 
-load_dotenv()
+# passlib 1.7 logs a harmless traceback when it looks for bcrypt's removed version field.
+logging.getLogger("passlib").setLevel(logging.ERROR)
 
-SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-change-in-production")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 REMEMBER_ME_REFRESH_DAYS = int(os.getenv("REMEMBER_ME_REFRESH_DAYS", "30"))
@@ -35,6 +37,12 @@ MAX_FAILED_LOGIN_ATTEMPTS = int(os.getenv("MAX_FAILED_LOGIN_ATTEMPTS", "5"))
 LOCKOUT_MINUTES = int(os.getenv("LOCKOUT_MINUTES", "15"))
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+# bcrypt ignores everything after 72 bytes, so a longer password would be silently truncated.
+MAX_PASSWORD_BYTES = 72
+
+# Checked when an email is unknown, so that response time does not reveal which emails exist.
+_DUMMY_HASH = pwd_context.hash(secrets.token_urlsafe(16))
 
 
 class AuthService:
@@ -49,9 +57,22 @@ class AuthService:
         return pwd_context.verify(plain_password, hashed_password)
 
     @staticmethod
+    def burn_password_check(plain_password: str) -> None:
+        pwd_context.verify(plain_password, _DUMMY_HASH)
+
+    @staticmethod
+    def find_user_by_email(db: Session, email: str) -> Optional[User]:
+        """Exact match first, then ignoring case: accounts created earlier may hold mixed case."""
+        email = email.strip()
+        exact = db.query(User).filter(User.email == email).first()
+        return exact or db.query(User).filter(func.lower(User.email) == email.lower()).first()
+
+    @staticmethod
     def validate_password_strength(password: str) -> Tuple[bool, str]:
         if len(password) < 12:
             return False, "Password must be at least 12 characters long"
+        if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            return False, "Password must be at most 72 characters long"
         if not any(char.islower() for char in password):
             return False, "Password must contain a lowercase letter"
         if not any(char.isupper() for char in password):
@@ -112,6 +133,28 @@ class AuthService:
         return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
     @staticmethod
+    def create_scanner_token(user: User) -> Tuple[str, datetime]:
+        """
+        Token for the scanner agent. It can only upload scan results.
+
+        It gets pasted into terminals on other machines, so it must never grant a full session.
+        """
+        expires_at = datetime.utcnow() + timedelta(hours=SCANNER_TOKEN_HOURS)
+        token = jwt.encode(
+            {
+                "type": "scanner",
+                "sub": str(user.id),
+                "org_id": str(user.org_id),
+                "jti": str(uuid.uuid4()),
+                "iat": datetime.utcnow(),
+                "exp": expires_at,
+            },
+            SECRET_KEY,
+            algorithm=ALGORITHM,
+        )
+        return token, expires_at
+
+    @staticmethod
     def decode_token(token: str) -> Optional[dict]:
         try:
             return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
@@ -161,6 +204,12 @@ class AuthService:
 
     @staticmethod
     def blacklist_token(db: Session, jti: str, token_type: str, expires_at: datetime, reason: str) -> TokenBlacklist:
+        # Expired tokens are rejected anyway, so their rows are dead weight.
+        db.query(TokenBlacklist).filter(TokenBlacklist.expires_at < datetime.utcnow()).delete(synchronize_session=False)
+        db.flush()
+        existing = db.query(TokenBlacklist).filter(TokenBlacklist.jti == jti).first()
+        if existing:
+            return existing
         entry = TokenBlacklist(jti=jti, token_type=token_type, reason=reason, expires_at=expires_at)
         db.add(entry)
         return entry
@@ -174,9 +223,24 @@ class AuthService:
 
     @staticmethod
     def revoke_session(db: Session, session: AuthSession, reason: str = "logout") -> None:
+        if session.revoked_at:
+            return
         session.revoked_at = datetime.utcnow()
         if session.refresh_jti:
             AuthService.blacklist_token(db, session.refresh_jti, "refresh", session.expires_at, reason)
+
+    @staticmethod
+    def revoke_user_sessions(db: Session, user_id: str, reason: str, keep_session_id: Optional[str] = None) -> int:
+        """Sign a user out everywhere, optionally keeping the session making the request."""
+        sessions = (
+            db.query(AuthSession)
+            .filter(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None))
+            .all()
+        )
+        revoked = [session for session in sessions if session.session_id != keep_session_id]
+        for session in revoked:
+            AuthService.revoke_session(db, session, reason=reason)
+        return len(revoked)
 
     @staticmethod
     def rotate_refresh_session(db: Session, session: AuthSession, remember_me: Optional[bool] = None) -> Tuple[str, str, str]:
@@ -212,6 +276,10 @@ class AuthService:
 
     @staticmethod
     def create_password_reset_token(db: Session, user: User, expires_minutes: int = 30) -> str:
+        # Only the newest link works.
+        db.query(PasswordResetToken).filter(
+            PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None)
+        ).update({"used_at": datetime.utcnow()}, synchronize_session=False)
         token = AuthService.generate_token_string()
         db.add(
             PasswordResetToken(

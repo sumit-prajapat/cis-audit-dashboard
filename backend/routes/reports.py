@@ -1,9 +1,11 @@
+import re
 from datetime import datetime
 from io import BytesIO
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -15,11 +17,22 @@ router = APIRouter()
 
 
 class ReportCreateRequest(BaseModel):
-    title: str
-    report_type: str
-    format: str = "pdf"
-    framework: str | None = None
-    schedule: str | None = None
+    title: str = Field(min_length=1, max_length=255)
+    report_type: str = Field(default="technical", max_length=50)
+    format: Literal["pdf"] = "pdf"
+    framework: str | None = Field(default=None, max_length=100)
+    scan_id: str | None = None
+
+
+def _pdf_filename(hostname: str | None, date: datetime | None) -> str:
+    """Hostnames come from scanned machines. Keep only characters that are safe in a header and a file name."""
+    safe_host = re.sub(r"[^A-Za-z0-9._-]+", "-", hostname or "").strip("-.") or "device"
+    return f"cis-report-{safe_host}-{(date or datetime.utcnow()).strftime('%Y%m%d')}.pdf"
+
+
+def _load_scan_bundle(db: Session, org_id: str, scan_id: str):
+    scan = db.query(Scan).join(Device).filter(Scan.id == scan_id, Device.org_id == org_id).first()
+    return (scan, scan.device, scan.checks) if scan else (None, None, [])
 
 
 def _load_latest_scan_bundle(db: Session, org_id: str):
@@ -90,6 +103,16 @@ def create_report(
     current_user = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if body.scan_id:
+        scan, device, checks = _load_scan_bundle(db, current_user.org_id, body.scan_id)
+        if not scan:
+            raise HTTPException(status_code=404, detail="Scan not found")
+    else:
+        scan, device, checks = _load_latest_scan_bundle(db, current_user.org_id)
+        if not scan:
+            raise HTTPException(status_code=409, detail="Scan a device first. There is nothing to report on yet.")
+
+    pdf_bytes = generate_pdf_report(scan, device, checks)
     report = Report(
         org_id=current_user.org_id,
         created_by=current_user.id,
@@ -97,20 +120,12 @@ def create_report(
         report_type=body.report_type,
         framework=body.framework,
         format=body.format,
-        schedule=body.schedule,
-        status="pending",
+        status="completed",
+        file_size=len(pdf_bytes),
+        last_generated_at=datetime.utcnow(),
+        file_path=f"scan://{scan.id}",
     )
     db.add(report)
-    db.flush()
-
-    scan, device, checks = _load_latest_scan_bundle(db, current_user.org_id)
-    if scan and device:
-        pdf_bytes = generate_pdf_report(scan, device, checks)
-        report.file_size = len(pdf_bytes)
-        report.status = "completed"
-        report.last_generated_at = datetime.utcnow()
-        report.file_path = f"scan://{scan.id}"
-
     db.commit()
     db.refresh(report)
 
@@ -134,34 +149,10 @@ def download_pdf_report(
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user),
 ):
-    scan = db.query(Scan).filter(Scan.id == scan_id).first()
+    scan, device, checks = _load_scan_bundle(db, current_user.org_id, scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail="Scan not found")
-
-    device = db.query(Device).filter(Device.id == scan.device_id).first()
-
-    if not device or device.org_id != current_user.org_id:
-        raise HTTPException(status_code=404, detail="Scan not found")
-
-    results = db.query(ScanCheck).filter(ScanCheck.scan_id == scan_id).all()
-
-    try:
-        pdf_bytes = generate_pdf_report(scan, device, results)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"PDF generation failed: {exc}")
-
-    hostname = device.hostname if device else "unknown"
-    date_str = scan.created_at.strftime("%Y%m%d") if scan.created_at else "scan"
-    filename = f"cis-report-{hostname}-{date_str}.pdf"
-
-    return StreamingResponse(
-        BytesIO(pdf_bytes),
-        media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Content-Length": str(len(pdf_bytes)),
-        },
-    )
+    return _stream_pdf(scan, device, checks, _pdf_filename(device.hostname, scan.created_at))
 
 
 @router.get("/reports/archive/{report_id}/pdf")
@@ -180,10 +171,7 @@ def download_archived_report_pdf(
 
     if report.file_path and report.file_path.startswith("scan://"):
         scan_id = report.file_path.replace("scan://", "", 1)
-        scan = db.query(Scan).filter(Scan.id == scan_id).first()
-        if scan:
-            device = db.query(Device).filter(Device.id == scan.device_id, Device.org_id == current_user.org_id).first()
-            checks = db.query(ScanCheck).filter(ScanCheck.scan_id == scan.id).all()
+        scan, device, checks = _load_scan_bundle(db, current_user.org_id, scan_id)
 
     if not scan or not device:
         scan, device, checks = _load_latest_scan_bundle(db, current_user.org_id)
@@ -191,7 +179,4 @@ def download_archived_report_pdf(
     if not scan or not device:
         raise HTTPException(status_code=404, detail="No scan data available to generate PDF")
 
-    hostname = device.hostname if device else "unknown"
-    date_str = report.created_at.strftime("%Y%m%d") if report.created_at else "report"
-    filename = f"cis-report-{hostname}-{date_str}.pdf"
-    return _stream_pdf(scan, device, checks, filename)
+    return _stream_pdf(scan, device, checks, _pdf_filename(device.hostname, scan.created_at))

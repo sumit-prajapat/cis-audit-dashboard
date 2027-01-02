@@ -4,9 +4,12 @@ Each function checks ONE setting and returns a result dict.
 Covers the most important Level 1 CIS controls for Linux.
 """
 
-import subprocess
+import functools
+import glob
 import os
 import re
+import shutil
+import subprocess
 
 
 # ── Helper ────────────────────────────────────────────────────────────
@@ -25,11 +28,17 @@ def result(check_id, title, description, status, severity, actual, expected, rem
     }
 
 
-def run_cmd(command):
+# A setting that could not be read is never reported as passed or failed.
+UNREADABLE = "Could not be read (run the scanner with sudo)"
+
+
+def run_cmd(command, timeout=10):
     """Run a shell command and return output. Returns '' on failure."""
     try:
         out = subprocess.check_output(
-            command, shell=True, stderr=subprocess.DEVNULL, timeout=10
+            command, shell=True, stderr=subprocess.DEVNULL, timeout=timeout,
+            # Translated output would not match. System tools live in sbin, which users may not have in PATH.
+            env={**os.environ, "LC_ALL": "C", "PATH": os.environ.get("PATH", "") + ":/usr/local/sbin:/usr/sbin:/sbin"},
         )
         return out.decode(errors="ignore").strip()
     except Exception:
@@ -59,9 +68,9 @@ def get_file_value(filepath, key):
                 line = line.strip()
                 if line.startswith("#"):
                     continue
-                if line.startswith(key):
-                    parts = line.split()
-                    return parts[-1] if parts else ""
+                parts = re.split(r"[\s=]+", line)
+                if parts[0] == key and len(parts) > 1:
+                    return parts[1]
     except Exception:
         pass
     return None
@@ -69,108 +78,183 @@ def get_file_value(filepath, key):
 
 # ── SSH Configuration Checks ──────────────────────────────────────────
 
+SSHD_CONFIG = "/etc/ssh/sshd_config"
+SSHD_DEFAULTS = {
+    "permitrootlogin": "prohibit-password",
+    "maxauthtries": "6",
+    "permitemptypasswords": "no",
+    "clientaliveinterval": "0",
+}
+
+
+def read_sshd_file(path, settings, depth=0):
+    """Collect global sshd settings. As in sshd, the first value of each setting wins."""
+    with open(path, "r", errors="ignore") as f:
+        for line in f:
+            parts = re.split(r"[\s=]+", line.strip(), maxsplit=1)
+            if len(parts) < 2 or parts[0].startswith("#"):
+                continue
+            key, value = parts[0].lower(), parts[1].strip().strip('"')
+            if key == "match":
+                return  # Everything below applies to some connections only
+            if key == "include" and depth < 5:
+                for pattern in value.split():
+                    for included in sorted(glob.glob(os.path.join("/etc/ssh", pattern))):
+                        read_sshd_file(included, settings, depth + 1)
+            else:
+                settings.setdefault(key, value.split("#")[0].strip())
+
+
+@functools.lru_cache(maxsize=1)
+def sshd_settings():
+    """Return the SSH server settings, None if it is not installed, or {} if they cannot be read."""
+    if not os.path.exists(SSHD_CONFIG):
+        return None
+    effective = run_cmd("sshd -T")  # Needs root
+    if effective:
+        pairs = (line.split(None, 1) for line in effective.splitlines())
+        return {pair[0].lower(): pair[1] for pair in pairs if len(pair) == 2}
+    settings = {}
+    try:
+        read_sshd_file(SSHD_CONFIG, settings)
+    except OSError:
+        return {}
+    return {**SSHD_DEFAULTS, **settings}
+
+
+def ssh_result(check_id, title, description, severity, key, expected, remediation, judge):
+    """Judge one SSH server setting. `judge` turns its value into PASS, WARN or FAIL."""
+    settings = sshd_settings()
+    if settings is None:
+        status, actual = "SKIP", "SSH server is not installed"
+    elif key not in settings:
+        status, actual = "WARN", UNREADABLE
+    else:
+        actual = settings[key]
+        try:
+            status = judge(actual.lower())
+        except ValueError:
+            status = "WARN"
+    return result(check_id, title, description, status, severity, actual, expected, remediation)
+
+
 def check_ssh_root_login():
     """CIS 5.2.8 — SSH must not allow root login"""
-    val = get_file_value("/etc/ssh/sshd_config", "PermitRootLogin")
-    status = "PASS" if val in ("no", "without-password", "prohibit-password") else "FAIL"
-    return result(
+    return ssh_result(
         "LNX-SSH-001", "SSH Root Login Disabled",
         "Allowing SSH root login is dangerous — attackers can directly brute-force root.",
-        status, "critical",
-        val or "Not set (default: may allow root)", "no",
-        "Edit /etc/ssh/sshd_config: set 'PermitRootLogin no', then run: sudo systemctl restart sshd"
+        "critical", "permitrootlogin", "no",
+        "Edit /etc/ssh/sshd_config: set 'PermitRootLogin no', then run: sudo systemctl restart sshd",
+        # Root login with a key only is safer than with a password, but the benchmark asks for "no".
+        lambda v: "PASS" if v == "no" else "FAIL" if v == "yes" else "WARN",
     )
 
 
 def check_ssh_max_auth_tries():
     """CIS 5.2.7 — SSH MaxAuthTries should be 4 or less"""
-    val = get_file_value("/etc/ssh/sshd_config", "MaxAuthTries")
-    try:
-        num = int(val)
-        status = "PASS" if num <= 4 else "FAIL"
-    except Exception:
-        num = "Not set"
-        status = "WARN"
-    return result(
+    return ssh_result(
         "LNX-SSH-002", "SSH MaxAuthTries",
         "Limiting SSH authentication attempts reduces brute-force risk.",
-        status, "high",
-        val or "Not set (default: 6)", "4 or fewer",
-        "Edit /etc/ssh/sshd_config: set 'MaxAuthTries 4', then: sudo systemctl restart sshd"
+        "high", "maxauthtries", "4 or fewer",
+        "Edit /etc/ssh/sshd_config: set 'MaxAuthTries 4', then: sudo systemctl restart sshd",
+        lambda v: "PASS" if int(v) <= 4 else "FAIL",
     )
 
 
 def check_ssh_empty_passwords():
     """CIS 5.2.9 — SSH must not allow empty passwords"""
-    val = get_file_value("/etc/ssh/sshd_config", "PermitEmptyPasswords")
-    status = "PASS" if val == "no" or val is None else "FAIL"
-    return result(
+    return ssh_result(
         "LNX-SSH-003", "SSH Empty Passwords Disabled",
         "Accounts with empty passwords must not be allowed SSH access.",
-        status, "critical",
-        val or "Not set (default: no)", "no",
-        "Edit /etc/ssh/sshd_config: set 'PermitEmptyPasswords no'"
+        "critical", "permitemptypasswords", "no",
+        "Edit /etc/ssh/sshd_config: set 'PermitEmptyPasswords no', then: sudo systemctl restart sshd",
+        lambda v: "PASS" if v == "no" else "FAIL",
     )
 
 
 def check_ssh_protocol():
     """SSH must use Protocol 2 only (Protocol 1 is broken)"""
-    val = get_file_value("/etc/ssh/sshd_config", "Protocol")
-    # Modern OpenSSH defaults to 2 — if not set explicitly that's fine
-    status = "PASS" if val in ("2", None) else "FAIL"
+    settings = sshd_settings()
+    # OpenSSH removed protocol 1 in version 7.6, so the setting is normally absent
+    val = (settings or {}).get("protocol")
+    status = "SKIP" if settings is None else "PASS" if val in ("2", None) else "FAIL"
     return result(
         "LNX-SSH-004", "SSH Protocol Version 2",
         "SSH Protocol 1 has critical vulnerabilities and must not be used.",
         status, "critical",
-        val or "Not set (default: 2)", "2",
+        "SSH server is not installed" if settings is None else val or "Not set (default: 2)", "2",
         "Edit /etc/ssh/sshd_config: set 'Protocol 2'"
     )
 
 
 def check_ssh_idle_timeout():
     """CIS 5.2.13 — SSH sessions should time out after inactivity"""
-    val = get_file_value("/etc/ssh/sshd_config", "ClientAliveInterval")
-    try:
-        num = int(val)
-        status = "PASS" if 1 <= num <= 300 else "FAIL"
-    except Exception:
-        num = "Not set"
-        status = "WARN"
-    return result(
+    return ssh_result(
         "LNX-SSH-005", "SSH Idle Timeout",
         "Idle SSH sessions should be terminated after 300 seconds (5 minutes).",
-        status, "medium",
-        f"{val} seconds" if val else "Not set", "300 seconds or less",
-        "Edit /etc/ssh/sshd_config: set 'ClientAliveInterval 300' and 'ClientAliveCountMax 0'"
+        "medium", "clientaliveinterval", "1 to 300 seconds",
+        # ClientAliveCountMax 0 would switch the timeout off in OpenSSH 8.2 and later.
+        "Edit /etc/ssh/sshd_config: set 'ClientAliveInterval 300' and 'ClientAliveCountMax 1', "
+        "then: sudo systemctl restart sshd",
+        lambda v: "PASS" if 1 <= int(v) <= 300 else "FAIL",
     )
 
 
 # ── Firewall Checks ───────────────────────────────────────────────────
 
+def is_root():
+    return os.geteuid() == 0
+
+
+@functools.lru_cache(maxsize=1)
+def firewall_state():
+    """
+    Return (active, denies_incoming, text).
+    The first two are None when the firewall cannot be read.
+    """
+    ufw = run_cmd("ufw status verbose").lower()
+    if "status: active" in ufw:
+        return True, bool(re.search(r"default: (deny|reject) \(incoming\)", ufw)), "UFW is active"
+    if run_cmd("firewall-cmd --state") == "running":
+        # Every firewalld zone except "trusted" refuses traffic that is not explicitly allowed
+        return True, run_cmd("firewall-cmd --get-default-zone") != "trusted", "firewalld is running"
+
+    rules = run_cmd("iptables -S INPUT")
+    drops = "-P INPUT DROP" in rules
+    if drops or any(line.startswith("-A") for line in rules.splitlines()):
+        return True, drops, "iptables rules are set"
+    nft = run_cmd("nft list ruleset")
+    if "hook input" in nft:
+        return True, bool(re.search(r"hook input[^}]*policy drop", nft)), "nftables rules are set"
+
+    if not is_root():
+        return None, None, UNREADABLE
+    return False, False, "No active firewall found"
+
+
 def check_ufw_active():
-    """CIS 3.5.1 — UFW firewall should be active"""
-    out = run_cmd("ufw status 2>/dev/null || iptables -L 2>/dev/null | head -1")
-    active = "active" in out.lower() or "chain" in out.lower()
-    status = "PASS" if active else "FAIL"
+    """CIS 3.5.1 — A firewall should be active"""
+    active, _, actual = firewall_state()
+    status = "WARN" if active is None else "PASS" if active else "FAIL"
     return result(
-        "LNX-FW-001", "Firewall Active (UFW/iptables)",
+        "LNX-FW-001", "Firewall Active",
         "A firewall must be active to filter network traffic.",
         status, "critical",
-        "Active" if active else "Inactive / Not configured", "Active",
-        "Enable UFW: sudo ufw enable  |  Or configure iptables rules"
+        actual, "Active",
+        "Allow SSH first if you use it (sudo ufw allow ssh), then run: sudo ufw enable"
     )
 
 
 def check_ufw_default_deny():
-    """UFW default policy should deny incoming traffic"""
-    out = run_cmd("ufw status verbose 2>/dev/null")
-    has_deny = "deny (incoming)" in out.lower() or "deny" in out.lower()
-    status = "PASS" if has_deny else "WARN"
+    """Incoming traffic should be denied by default"""
+    active, denies, actual = firewall_state()
+    status = "WARN" if active is None else "PASS" if denies else "FAIL"
     return result(
-        "LNX-FW-002", "UFW Default Deny Incoming",
+        "LNX-FW-002", "Firewall Denies Incoming by Default",
         "Default incoming policy should be DENY — only explicitly allowed ports should be open.",
         status, "high",
-        "Deny" if has_deny else "Allow or Not set", "deny (incoming)",
+        actual if not active else "Incoming traffic is denied" if denies else "Incoming traffic is allowed",
+        "Incoming traffic is denied",
         "Run: sudo ufw default deny incoming && sudo ufw default allow outgoing"
     )
 
@@ -197,7 +281,11 @@ def check_password_max_age():
 
 def check_password_min_length():
     """CIS 5.4.1 — Password minimum length"""
-    val = get_file_value("/etc/login.defs", "PASS_MIN_LEN")
+    # pam_pwquality enforces the length today. PASS_MIN_LEN is ignored by systems that use PAM.
+    val = None
+    for path in ["/etc/security/pwquality.conf", *sorted(glob.glob("/etc/security/pwquality.conf.d/*.conf"))]:
+        val = get_file_value(path, "minlen") or val
+    val = val or get_file_value("/etc/login.defs", "PASS_MIN_LEN")
     try:
         length = int(val)
         status = "PASS" if length >= 14 else "FAIL"
@@ -209,7 +297,7 @@ def check_password_min_length():
         "Passwords must be at least 14 characters.",
         status, "high",
         f"{val} characters" if val else "Not set", "14 characters",
-        "Edit /etc/login.defs: set 'PASS_MIN_LEN 14'  |  Also configure libpam-pwquality"
+        "Install libpam-pwquality, then set 'minlen = 14' in /etc/security/pwquality.conf"
     )
 
 
@@ -252,15 +340,20 @@ def check_grub_password():
 
 def check_selinux_or_apparmor():
     """CIS 1.6 — SELinux or AppArmor should be active"""
-    apparmor = run_cmd("apparmor_status 2>/dev/null | head -1")
-    selinux   = run_cmd("sestatus 2>/dev/null | head -1")
-    active = "profiles are loaded" in apparmor.lower() or "enabled" in selinux.lower()
-    status = "PASS" if active else "WARN"
+    selinux = run_cmd("getenforce").lower()
+    if run_cmd("cat /sys/module/apparmor/parameters/enabled") == "Y":
+        status, actual = "PASS", "AppArmor is enabled"
+    elif selinux == "enforcing":
+        status, actual = "PASS", "SELinux is enforcing"
+    elif selinux == "permissive":
+        status, actual = "WARN", "SELinux is permissive: it logs violations but does not block them"
+    else:
+        status, actual = "WARN", "Not active"
     return result(
         "LNX-SYS-002", "AppArmor / SELinux Active",
         "Mandatory Access Control (AppArmor or SELinux) adds an extra layer of process isolation.",
         status, "high",
-        apparmor.split("\n")[0] if apparmor else selinux or "Not active",
+        actual,
         "AppArmor or SELinux enabled and enforcing",
         "Enable AppArmor: sudo systemctl enable apparmor && sudo systemctl start apparmor"
     )
@@ -281,14 +374,18 @@ def check_core_dumps_disabled():
 
 def check_world_writable_files():
     """Check for world-writable files in common dirs (security risk)"""
-    out = run_cmd("find /etc /usr /bin /sbin -xdev -type f -perm -0002 2>/dev/null | head -10")
-    count = len(out.splitlines()) if out else 0
-    status = "PASS" if count == 0 else "WARN"
+    # The last line proves that the search finished. Without it, a timeout would look like "none found".
+    lines = run_cmd(
+        "find /etc /usr /bin /sbin -xdev -type f -perm -0002 2>/dev/null | head -10; echo finished", timeout=90
+    ).splitlines()
+    finished, count = "finished" in lines, len(lines) - 1
+    status = "PASS" if finished and count == 0 else "WARN"
     return result(
         "LNX-SYS-004", "No World-Writable Files in System Dirs",
         "World-writable files in system directories can be modified by any user.",
         status, "high",
-        f"{count} world-writable files found" if count > 0 else "None found",
+        "The search did not finish" if not finished
+        else f"{'10 or more' if count == 10 else count} found, for example {lines[0]}" if count else "None found",
         "0 world-writable files",
         "Fix permissions: chmod o-w <filename>  |  Review each file found"
     )
@@ -315,17 +412,25 @@ def check_cron_permissions():
 
 # ── Unnecessary Services ──────────────────────────────────────────────
 
-def check_service_inactive(service, check_id, title, description):
-    """Generic check — a risky service should NOT be running."""
-    out = run_cmd(f"systemctl is-active {service} 2>/dev/null")
-    running = out.strip() == "active"
-    status = "WARN" if running else "PASS"
+def check_service_inactive(units, check_id, title, description):
+    """Generic check — a risky service should NOT be running. `units` holds its names across distributions."""
+    if not shutil.which("systemctl"):
+        status, actual, running = "SKIP", "This system does not use systemd", []
+    else:
+        # is-active exits with an error for inactive units, which run_cmd would report as a failure
+        states = run_cmd(f"systemctl is-active {units}; true").split()
+        running = [unit for unit, state in zip(units.split(), states) if state == "active"]
+        if not states:
+            status, actual = "WARN", "Could not be read"
+        else:
+            status = "WARN" if running else "PASS"
+            actual = f"Running: {', '.join(running)}" if running else "Not running"
     return result(
         check_id, title, description,
         status, "medium",
-        "Running" if running else "Not running / Not installed",
+        actual,
         "Inactive or not installed",
-        f"Disable: sudo systemctl disable --now {service}"
+        f"Disable: sudo systemctl disable --now {' '.join(running) or units.split()[0]}"
     )
 
 
@@ -360,10 +465,10 @@ def run_linux_checks():
     ]
 
     risky_services = [
-        ("telnet",  "LNX-SVC-001", "Telnet Disabled",  "Telnet sends data in plaintext — replace with SSH."),
-        ("rsh",     "LNX-SVC-002", "RSH Disabled",     "RSH (remote shell) is insecure — use SSH instead."),
-        ("vsftpd",  "LNX-SVC-003", "FTP Disabled",     "FTP transmits credentials in plaintext — use SFTP."),
-        ("nfs",     "LNX-SVC-004", "NFS Disabled",     "NFS should be disabled if not explicitly needed."),
+        ("telnet.socket inetd xinetd",  "LNX-SVC-001", "Telnet Disabled",  "Telnet sends data in plaintext — replace with SSH."),
+        ("rsh.socket rlogin.socket",    "LNX-SVC-002", "RSH Disabled",     "RSH (remote shell) is insecure — use SSH instead."),
+        ("vsftpd proftpd pure-ftpd",    "LNX-SVC-003", "FTP Disabled",     "FTP transmits credentials in plaintext — use SFTP."),
+        ("nfs-server nfs-kernel-server", "LNX-SVC-004", "NFS Disabled",     "NFS should be disabled if not explicitly needed."),
     ]
 
     results = []

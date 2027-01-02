@@ -1,19 +1,11 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+// On Vercel the API address comes from .env.production. A VITE_API_URL variable left in the
+// project settings would silently win over that file, so it is ignored there.
+if (process.env.VERCEL) delete process.env.VITE_API_URL
+
 export default defineConfig({
   plugins: [react()],
-  define: {
-    // Hardcode API URL to bypass Vercel env var issues
-    'import.meta.env.VITE_API_URL': JSON.stringify('https://cis-audit-api.onrender.com')
-  },
-  server: {
-    port: 5173,
-    proxy: {
-      '/api': 'http://localhost:8000',
-      '/auth': 'http://localhost:8000',
-      '/orgs': 'http://localhost:8000',
-      '/billing': 'http://localhost:8000',
-    }
-  }
+  server: { port: 5173 },
 })

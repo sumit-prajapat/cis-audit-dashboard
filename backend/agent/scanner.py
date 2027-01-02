@@ -9,8 +9,30 @@ import socket
 import json
 import argparse
 import os
+import sys
 from datetime import datetime
 from reporter import login_for_token, send_results
+
+DASHBOARD_URL = os.getenv("CIS_DASHBOARD_URL", "https://cis-audit-dashboard.vercel.app").rstrip("/")
+
+# Keep going when the console cannot show an emoji, for example when output goes to a file
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(errors="replace")
+
+
+def ask(question):
+    """Like input(), but returns "" when nobody can answer, for example in a scheduled task."""
+    try:
+        return input(question).strip()
+    except (EOFError, RuntimeError):
+        return ""
+
+
+def finish(code=0):
+    """Keep the window open for people who started the scanner with a double click, then exit."""
+    ask("Press Enter to exit...")
+    sys.exit(code)
 
 
 def parse_args():
@@ -23,19 +45,43 @@ def parse_args():
     return parser.parse_args()
 
 
+def get_ip_address():
+    """Return the address this machine uses on its network, or None when it is offline."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 80))  # A UDP connect only picks a route. Nothing is sent.
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
+def get_os_version():
+    """Return a readable version such as "11 (10.0.26100)" or "Ubuntu 24.04 LTS"."""
+    if platform.system() == "Windows":
+        # Windows 11 still calls itself version 10. Only the build number tells them apart.
+        build = sys.getwindowsversion().build
+        release = "11" if platform.release() == "10" and build >= 22000 else platform.release()
+        return f"{release} ({platform.version()})"
+    try:
+        return platform.freedesktop_os_release()["PRETTY_NAME"]
+    except (OSError, KeyError, AttributeError):
+        return platform.release()
+
+
 def get_device_info():
     """Collect basic info about the machine being scanned."""
     return {
         "hostname": socket.gethostname(),
         "os_type": "windows" if platform.system() == "Windows" else "linux",
-        "os_version": platform.version(),
-        "ip_address": socket.gethostbyname(socket.gethostname()),
+        "os_version": get_os_version(),
+        "ip_address": get_ip_address(),
     }
 
 
 def calculate_score(results):
     """Calculate overall compliance score as a percentage."""
-    total = len(results)
+    # Skipped checks do not apply to this device. The dashboard leaves them out as well.
+    total = sum(1 for r in results if r["status"] != "SKIP")
     if total == 0:
         return 0.0
     passed = sum(1 for r in results if r["status"] == "PASS")
@@ -89,36 +135,29 @@ def get_token_interactive():
     print("=" * 60)
     print(f"  Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"  Host: {socket.gethostname()}")
-    print(f"  OS:   {platform.system()} — {platform.version()}")
-    print(f"  IP:   {socket.gethostbyname(socket.gethostname())}")
+    print(f"  OS:   {platform.system()} — {get_os_version()}")
+    print(f"  IP:   {get_ip_address() or 'Offline'}")
     print("=" * 60)
     print()
     print("❌ No authentication token found!")
     print()
     print("To authenticate, either:")
-    print("  1. Download Launcher from dashboard (auto-authenticated)")
-    print("  2. Set CIS_TOKEN environment variable")
-    print("  3. Pass --token flag")
+    print("  1. Set the CIS_TOKEN environment variable")
+    print("  2. Pass --token YOUR_TOKEN")
     print()
-    print("Example:")
-    print("  python launcher.py --token YOUR_TOKEN")
-    print()
-    print(f"Dashboard: {os.getenv('CIS_API_URL', 'https://cis-audit-dashboard.vercel.app')}")
+    print(f"Get a token from: {DASHBOARD_URL}/quick-scan")
     print()
     
     # Ask if user wants to enter token now
-    response = input("Would you like to enter your token now? (y/n): ").strip().lower()
+    response = ask("Would you like to enter your token now? (y/n): ").lower()
     if response == 'y' or response == 'yes':
-        token = input("\nPaste your authentication token: ").strip()
+        token = ask("\nPaste your authentication token: ")
         if token:
             return token
         else:
             print("❌ No token entered.")
             return None
     else:
-        print("\nℹ️  Get your token from: {}/quick-scan".format(
-            os.getenv('CIS_API_URL', 'https://cis-audit-dashboard.vercel.app')
-        ))
         return None
 
 
@@ -145,17 +184,14 @@ def main():
         token = login_for_token(args.email, args.password)
         if not token:
             print("❌ Login failed. Check your credentials.")
-            return
+            finish(1)
     
     # If still no token and interactive mode OR no token at all, prompt
     if not token:
-        if args.interactive or not any([args.email, args.password, args.token]):
-            token = get_token_interactive()
-            if not token:
-                print("\n❌ Cannot proceed without authentication token.")
-                print("\nPress Enter to exit...")
-                input()
-                return
+        token = get_token_interactive()
+        if not token:
+            print("\n❌ Cannot proceed without authentication token.")
+            finish(1)
 
     print("\n🛡️  CIS Audit Agent Starting...")
     print(f"   Time     : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
@@ -164,7 +200,7 @@ def main():
     device = get_device_info()
     print(f"   Hostname : {device['hostname']}")
     print(f"   OS       : {device['os_type']} — {device['os_version']}")
-    print(f"   IP       : {device['ip_address']}")
+    print(f"   IP       : {device['ip_address'] or 'Offline'}")
     print("\n🔍 Running CIS checks...\n")
 
     # Step 3 — Run the right checks based on OS
@@ -177,9 +213,7 @@ def main():
             results = run_linux_checks()
     except Exception as e:
         print(f"❌ Error running checks: {e}")
-        print("\nPress Enter to exit...")
-        input()
-        return
+        finish(1)
 
     # Step 4 — Calculate score
     score = calculate_score(results)
@@ -192,14 +226,12 @@ def main():
     success = send_results(device, results, token=token)
 
     if success:
-        dashboard_url = os.getenv("CIS_API_URL", "https://cis-audit-dashboard.vercel.app").replace("-api", "")
-        print(f"✅ Results saved! View your dashboard: {dashboard_url}/scans\n")
+        print(f"✅ Results saved! View your dashboard: {DASHBOARD_URL}/scans\n")
     else:
-        print("⚠️  Could not upload results. Results saved locally.\n")
+        print("⚠️  Could not upload results.\n")
         save_backup(device, score, results)
     
-    print("Press Enter to exit...")
-    input()
+    finish(0 if success else 1)
 
 
 if __name__ == "__main__":

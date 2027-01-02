@@ -9,27 +9,37 @@ Endpoints:
   DELETE /orgs/members/:user_id → remove member from org
   PUT  /orgs/members/:user_id/role → change member role
 """
-import os
 import secrets
 from datetime import datetime, timedelta
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Response
-from sqlalchemy.orm import Session
-from pydantic import BaseModel, EmailStr
+from typing import Optional
+from urllib.parse import urlparse
 
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request, Response
+from sqlalchemy.orm import Session
+from pydantic import BaseModel, EmailStr, Field
+
+from config_env import FRONTEND_URL
 from database import get_db
+from middleware.rate_limiter import enforce_rate_limit
 from models import Organization, User, OrgMember, OrgInvite, Device
-from routes.auth import get_current_user, get_password_hash, _normalize_role
+from routes.auth import (
+    _audit, _issue_session_tokens, _normalize_role, _set_auth_cookies, get_current_user, get_password_hash,
+)
 from services.auth_service import AuthService
+from services.email_service import send_team_invite_email
+from services.notification_service import send_slack_notification
 
 router = APIRouter()
 
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 INVITE_TTL_HOURS = 72  # invites expire after 72 hours
 
 
 # ── Schemas ───────────────────────────────────────────────
 class UpdateOrgRequest(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=120)
+
+class SlackWebhookRequest(BaseModel):
+    webhook_url: Optional[str] = Field(default=None, max_length=500)
 
 class InviteRequest(BaseModel):
     email: EmailStr
@@ -54,24 +64,30 @@ def get_my_org(
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
 
-    # Members with user details
-    members = []
-    for m in org.members:
-        user = db.query(User).filter(User.id == m.user_id).first()
-        if user:
-            members.append({
-                "user_id":    m.user_id,
-                "email":      user.email,
-                "full_name":  user.full_name,
-                "role":       m.role,
-                "joined_at":  m.created_at.isoformat(),
-                "is_current": m.user_id == current_user.id,
-            })
+    rows = (
+        db.query(OrgMember, User)
+        .join(User, User.id == OrgMember.user_id)
+        .filter(OrgMember.org_id == org.id)
+        .order_by(OrgMember.created_at)
+        .all()
+    )
+    members = [
+        {
+            "user_id":    m.user_id,
+            "email":      user.email,
+            "full_name":  user.full_name,
+            "role":       normalize_role(m.role),
+            "joined_at":  m.created_at.isoformat(),
+            "is_current": m.user_id == current_user.id,
+        }
+        for m, user in rows
+    ]
 
-    # Pending invites
+    # An invite link lets its holder join, so only the people who can send invites see it.
+    can_manage = current_user.role in ("owner", "admin")
     pending_invites = []
     now = datetime.utcnow()
-    for inv in org.invites:
+    for inv in org.invites if can_manage else []:
         if not inv.accepted and inv.expires_at > now:
             pending_invites.append({
                 "id":         inv.id,
@@ -96,6 +112,7 @@ def get_my_org(
         "created_at":   org.created_at.isoformat(),
         "members":      members,
         "pending_invites": pending_invites,
+        "slack_connected": bool((org.settings or {}).get("slack_webhook")),
     }
 
 
@@ -114,10 +131,46 @@ def update_org(
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
 
-    org.name = body.name.strip()
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Organization name cannot be empty")
+    org.name = name
     db.commit()
     db.refresh(org)
     return {"message": "Organization updated", "name": org.name}
+
+
+# ── PUT /orgs/me/slack ────────────────────────────────────
+@router.put("/me/slack")
+def update_slack_webhook(
+    body: SlackWebhookRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Connect or disconnect scan alerts in Slack."""
+    if current_user.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only owners and admins can change notifications")
+    enforce_rate_limit(request, "slack-webhook", limit=10, subject=str(current_user.org_id))
+
+    url = (body.webhook_url or "").strip()
+    if url:
+        # The server calls this URL, so accept nothing but Slack's own webhook host.
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.netloc != "hooks.slack.com" or not parsed.path.startswith("/services/"):
+            raise HTTPException(status_code=400, detail="Enter a Slack webhook URL that starts with https://hooks.slack.com/services/")
+        if not send_slack_notification(url, "CIS Audit is connected. Scan results will appear in this channel."):
+            raise HTTPException(status_code=400, detail="Slack did not accept a test message. Check that the webhook is still active.")
+
+    org = db.query(Organization).filter(Organization.id == current_user.org_id).first()
+    settings = dict(org.settings or {})
+    settings.pop("slack_webhook", None)
+    if url:
+        settings["slack_webhook"] = url
+    org.settings = settings  # a new dict, because in-place changes to a JSON column are not saved
+    _audit(db, action="org.slack_updated", resource_type="org", org_id=org.id, user_id=current_user.id, request=request)
+    db.commit()
+    return {"message": "Slack connected" if url else "Slack disconnected", "slack_connected": bool(url)}
 
 
 # ── POST /orgs/invite ─────────────────────────────────────
@@ -153,7 +206,8 @@ def invite_member(
         raise HTTPException(status_code=400, detail="Role must be 'admin', 'auditor', or 'read_only'")
 
     # Check if user already a member
-    existing_user = db.query(User).filter(User.email == body.email).first()
+    email = body.email.lower()
+    existing_user = AuthService.find_user_by_email(db, email)
     if existing_user:
         existing_member = db.query(OrgMember).filter(
             OrgMember.org_id == org.id,
@@ -165,7 +219,7 @@ def invite_member(
     # Check for existing pending invite
     existing_invite = db.query(OrgInvite).filter(
         OrgInvite.org_id == org.id,
-        OrgInvite.email == body.email,
+        OrgInvite.email == email,
         OrgInvite.accepted == False,
         OrgInvite.expires_at > datetime.utcnow()
     ).first()
@@ -176,7 +230,7 @@ def invite_member(
     token = secrets.token_urlsafe(32)
     invite = OrgInvite(
         org_id     = org.id,
-        email      = body.email,
+        email      = email,
         role       = role,
         token      = token,
         invited_by = current_user.id,
@@ -187,11 +241,13 @@ def invite_member(
 
     invite_url = f"{FRONTEND_URL}/invite/{token}"
 
-    # Background task: send email (implement send_invite_email separately)
-    background_tasks.add_task(_send_invite_email, body.email, org.name, invite_url, current_user.email)
+    background_tasks.add_task(
+        send_team_invite_email,
+        email=email, token=token, org_name=org.name, invited_by=current_user.email, role=role,
+    )
 
     return {
-        "message":    f"Invite sent to {body.email}",
+        "message":    f"Invite sent to {email}",
         "invite_url": invite_url,
         "expires_at": invite.expires_at.isoformat(),
     }
@@ -220,28 +276,33 @@ def get_invite_info(token: str, db: Session = Depends(get_db)):
         "role":      invite.role,
         "expires_at": invite.expires_at.isoformat(),
         "token":     token,
+        # The page asks for an existing password or a new one depending on this.
+        "has_account": AuthService.find_user_by_email(db, invite.email) is not None,
     }
 
 
 # ── POST /orgs/invite/:token/accept ──────────────────────
 class AcceptInviteRequest(BaseModel):
-    full_name: str
-    password: str
+    full_name: str = Field(default="", max_length=120)
+    password: str = Field(max_length=200)
 
 
 @router.post("/invite/{token}/accept")
 def accept_invite(
     token: str,
     body: AcceptInviteRequest,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ):
     """
     Accept an invite and join the org.
-    If user with that email already exists, they're added to the org.
-    If not, a new user is created with the provided password.
-    Returns a JWT token so they're immediately logged in.
+    Someone who already has an account must prove it with their password: whoever sent the
+    invite can also see its link, so the link alone must not open an existing account.
+    Otherwise a new user is created with the provided password.
     """
+    enforce_rate_limit(request, "invite-accept", limit=10, subject=token)
+
     invite = db.query(OrgInvite).filter(OrgInvite.token == token).first()
 
     if not invite:
@@ -256,47 +317,47 @@ def accept_invite(
         raise HTTPException(status_code=404, detail="Organization not found")
 
     # Get or create user
-    user = db.query(User).filter(User.email == invite.email).first()
+    role = normalize_role(invite.role)
+    user = AuthService.find_user_by_email(db, invite.email)
     if not user:
+        is_valid, message = AuthService.validate_password_strength(body.password)
+        if not is_valid:
+            raise HTTPException(status_code=400, detail=message)
+        if not body.full_name.strip():
+            raise HTTPException(status_code=400, detail="Enter your name")
         user = User(
             email           = invite.email,
             hashed_password = get_password_hash(body.password),
-            full_name       = body.full_name,
+            full_name       = body.full_name.strip(),
             org_id          = org.id,
-            role            = normalize_role(invite.role),
+            role            = role,
             password_changed_at = datetime.utcnow(),
         )
         db.add(user)
         db.flush()
     else:
-        # Update existing user's org context
+        if not AuthService.verify_password(body.password, user.hashed_password):
+            raise HTTPException(status_code=401, detail="Incorrect password for your existing account")
+        if not user.is_active:
+            raise HTTPException(status_code=403, detail="Account is disabled")
+        # Sessions opened in the previous organization must not carry over.
+        AuthService.revoke_user_sessions(db, user.id, "organization_changed")
         user.org_id = org.id
-        user.role   = normalize_role(invite.role)
+        user.role   = role
 
-    # Create OrgMember record
-    member = OrgMember(
-        org_id     = org.id,
-        user_id    = user.id,
-        role       = invite.role,
-        invited_by = invite.invited_by,
-    )
-    db.add(member)
+    member = db.query(OrgMember).filter(OrgMember.org_id == org.id, OrgMember.user_id == user.id).first()
+    if member:
+        member.role = role
+    else:
+        db.add(OrgMember(org_id=org.id, user_id=user.id, role=role, invited_by=invite.invited_by))
 
     # Mark invite as accepted
     invite.accepted = True
 
-    session, access_token, refresh_token, csrf_token = AuthService.create_auth_session(
-        db,
-        user,
-        remember_me=False,
-        user_agent=None,
-        ip_address=None,
-    )
-
+    session, access_token, refresh_token, csrf_token = _issue_session_tokens(db, user, False, request)
+    _audit(db, action="org.invite_accepted", resource_type="user", org_id=org.id, user_id=user.id, resource_id=user.id, request=request)
     db.commit()
-
-    response.set_cookie("refresh_token", refresh_token, httponly=True, samesite=os.getenv("COOKIE_SAMESITE", "lax"), secure=os.getenv("COOKIE_SECURE", "false").lower() in {"1", "true", "yes"}, path="/auth")
-    response.set_cookie("csrf_token", csrf_token, httponly=False, samesite=os.getenv("COOKIE_SAMESITE", "lax"), secure=os.getenv("COOKIE_SECURE", "false").lower() in {"1", "true", "yes"}, path="/")
+    _set_auth_cookies(response, refresh_token, csrf_token)
 
     return {
         "access_token": access_token,
@@ -313,6 +374,7 @@ def accept_invite(
 @router.delete("/members/{user_id}")
 def remove_member(
     user_id: str,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -341,7 +403,9 @@ def remove_member(
     if user and user.org_id == current_user.org_id:
         user.org_id = None
         user.role   = None
+        AuthService.revoke_user_sessions(db, user.id, "removed_from_organization")
 
+    _audit(db, action="org.member_removed", resource_type="user", org_id=current_user.org_id, user_id=current_user.id, resource_id=user_id, request=request)
     db.commit()
     return {"message": "Member removed"}
 
@@ -351,6 +415,7 @@ def remove_member(
 def change_member_role(
     user_id: str,
     body: ChangeRoleRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -377,9 +442,10 @@ def change_member_role(
 
     # Sync role to user record
     user = db.query(User).filter(User.id == user_id).first()
-    if user:
+    if user and user.org_id == current_user.org_id:
         user.role = role
 
+    _audit(db, action="org.role_changed", resource_type="user", org_id=current_user.org_id, user_id=current_user.id, resource_id=user_id, request=request)
     db.commit()
     return {"message": f"Role updated to {role}"}
 
@@ -406,19 +472,3 @@ def revoke_invite(
     db.delete(invite)
     db.commit()
     return {"message": "Invite revoked"}
-
-
-# ── Background tasks ──────────────────────────────────────
-def _send_invite_email(to_email: str, org_name: str, invite_url: str, from_email: str):
-    """Send invite email via Resend"""
-    from services.email_service import send_team_invite_email
-    
-    # Extract token from URL
-    token = invite_url.split("/")[-1]
-    send_team_invite_email(
-        email=to_email,
-        token=token,
-        org_name=org_name,
-        invited_by=from_email,
-        role="team member"
-    )

@@ -1,159 +1,123 @@
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
-import { useState, useEffect } from 'react'
-import Sidebar, { SIDEBAR_COMMANDS } from './components/Sidebar'
-import CommandPalette from './components/CommandPalette'
-import Dashboard   from './pages/Dashboard'
-import Devices     from './pages/Devices'
-import Scans       from './pages/Scans'
-import ScanDetail  from './pages/ScanDetail'
-import QuickScan   from './pages/QuickScan'
-import Billing     from './pages/Billing'
-import Settings    from './pages/Settings'
-import SecurityOps from './pages/SecurityOps'
-import Compliance  from './pages/Compliance'
-import Risk        from './pages/Risk'
-import ReportsPage from './pages/Reports'
-import Onboarding  from './pages/Onboarding'
-import InviteAccept from './pages/InviteAccept'
-import Login       from './pages/Login'
-import Register    from './pages/Register'
-import ForgotPassword from './pages/ForgotPassword'
-import ResetPassword from './pages/ResetPassword'
-import { clearSession, getMe, hasAuthToken, persistAuth, readStoredUser, refreshSession } from './api'
-// New advanced dashboards
-import ExecutiveDashboard from './pages/ExecutiveDashboard'
-import SecurityOpsDashboard from './pages/SecurityOpsDashboard'
-import ComplianceDashboard from './pages/ComplianceDashboard'
-import AssetDashboard from './pages/AssetDashboard'
-import RiskDashboard from './pages/RiskDashboard'
-import ReportingDashboard from './pages/ReportingDashboard'
-import { Search, ShieldCheck } from 'lucide-react'
-import { ThemeProvider } from './contexts/ThemeContext'
+import { Suspense, lazy, useEffect, useState } from 'react'
+import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
+import Brand from './components/Brand'
+import ErrorBoundary from './components/ErrorBoundary'
+import Layout from './components/Layout'
+import { Button, Empty, Notice, PageHeader } from './components/ui'
+import { errorMessage } from './api'
+import { SessionProvider, useSession } from './hooks/useSession'
+import Login from './pages/Login'
 
-function ProtectedLayout({ children }) {
-  const [paletteOpen, setPaletteOpen] = useState(false)
-  const user = readStoredUser()
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const Findings = lazy(() => import('./pages/Findings'))
+const Devices = lazy(() => import('./pages/Devices'))
+const DeviceDetail = lazy(() => import('./pages/DeviceDetail'))
+const Scans = lazy(() => import('./pages/Scans'))
+const ScanDetail = lazy(() => import('./pages/ScanDetail'))
+const QuickScan = lazy(() => import('./pages/QuickScan'))
+const Compliance = lazy(() => import('./pages/Compliance'))
+const Reports = lazy(() => import('./pages/Reports'))
+const Settings = lazy(() => import('./pages/Settings'))
+const Billing = lazy(() => import('./pages/Billing'))
+const Onboarding = lazy(() => import('./pages/Onboarding'))
+const Register = lazy(() => import('./pages/Register'))
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword'))
+const ResetPassword = lazy(() => import('./pages/ResetPassword'))
+const VerifyEmail = lazy(() => import('./pages/VerifyEmail'))
+const InviteAccept = lazy(() => import('./pages/InviteAccept'))
 
+/** Full-page wait. Explains itself when the server needs time to wake up. */
+function Waiting() {
+  const [slow, setSlow] = useState(false)
   useEffect(() => {
-    function onKey(e) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setPaletteOpen(true)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    const timer = setTimeout(() => setSlow(true), 5000)
+    return () => clearTimeout(timer)
   }, [])
-
   return (
-    <div className="flex h-screen bg-[#070b14] overflow-hidden text-slate-100">
-      <Sidebar />
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 border-b border-white/10 bg-[#080c17]/80 backdrop-blur flex items-center justify-between px-4 lg:px-6">
-          <div className="md:hidden flex items-center gap-2">
-            <ShieldCheck className="text-emerald-300" size={20} />
-            <span className="font-mono text-sm font-bold">CIS Audit</span>
-          </div>
-          <button onClick={() => setPaletteOpen(true)} className="hidden md:flex items-center gap-3 rounded-lg border border-white/10 bg-white/[0.035] px-3 py-2 text-sm text-slate-500 hover:text-slate-200 min-w-[320px] text-left">
-            <Search size={15} />
-            Search or run command
-            <span className="ml-auto font-mono text-[10px] text-slate-600">Ctrl K</span>
-          </button>
-          <div className="flex items-center gap-3">
-            <div className="hidden sm:block text-right">
-              <div className="text-xs text-slate-300">{user.org_name || 'Workspace'}</div>
-              <div className="text-[10px] text-slate-600 capitalize">{user.role || 'viewer'}</div>
-            </div>
-            <button onClick={() => setPaletteOpen(true)} className="md:hidden btn btn-ghost px-3"><Search size={15} /></button>
-          </div>
-        </header>
-        <main className="flex-1 overflow-y-auto">
-        {children}
-        </main>
-      </div>
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={SIDEBAR_COMMANDS} />
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-4 px-4 text-center" role="status">
+      <Brand />
+      <p className="text-soft">{slow ? 'Waking up the server. This can take a minute after a quiet period.' : 'Loading'}</p>
     </div>
   )
 }
 
-function ProtectedRoute({ children }) {
-  const [status, setStatus] = useState('checking')
-
-  useEffect(() => {
-    let active = true
-
-    async function verifySession() {
-      try {
-        if (hasAuthToken()) {
-          try {
-            const res = await getMe()
-            persistAuth(res.data)
-          } catch {
-            await refreshSession()
-          }
-        } else {
-          await refreshSession()
-        }
-
-        if (active) setStatus('authenticated')
-      } catch {
-        clearSession()
-        if (active) setStatus('anonymous')
-      }
-    }
-
-    verifySession()
-    return () => {
-      active = false
-    }
-  }, [])
-
-  if (status === 'checking') {
+function SignedInOnly() {
+  const session = useSession()
+  const location = useLocation()
+  if (session.status === 'checking') return <Waiting />
+  if (session.status === 'anonymous') return <Navigate to="/login" replace state={{ from: location }} />
+  if (session.status === 'unreachable') {
     return (
-      <div className="min-h-screen bg-[#070b14] text-slate-300 flex items-center justify-center">
-        <div className="h-8 w-8 rounded-full border-2 border-cyan-400/30 border-t-cyan-300 animate-spin" />
+      <div className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-5 px-4">
+        <Brand />
+        <Notice kind="error">{errorMessage(session.error)}</Notice>
+        <div className="flex gap-2"><Button onClick={session.retry}>Try again</Button><Button variant="quiet" onClick={session.signOut}>Sign out</Button></div>
       </div>
     )
   }
+  return <Outlet />
+}
 
-  return status === 'authenticated' ? children : <Navigate to="/login" replace />
+/** Sign-in pages. Someone who is signed in goes on to the page they came for. */
+function SignedOutOnly() {
+  const { status } = useSession()
+  const from = useLocation().state?.from
+  if (status === 'checking') return <Waiting />
+  if (status === 'ready' || status === 'unreachable') return <Navigate to={from ? `${from.pathname}${from.search}` : '/dashboard'} replace />
+  return <Outlet />
+}
+
+function NotFound() {
+  return (
+    <>
+      <PageHeader title="Page not found" />
+      <div className="panel"><Empty title="There is nothing at this address" action={<Link className="btn btn-primary" to="/dashboard">Go to overview</Link>}>The link may be old or mistyped.</Empty></div>
+    </>
+  )
 }
 
 export default function App() {
   return (
-    <ThemeProvider>
-    <Router>
-      <Routes>
-        {/* Public routes */}
-        <Route path="/login"      element={<Login />} />
-        <Route path="/register"   element={<Register />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/reset-password/:token" element={<ResetPassword />} />
-        <Route path="/invite/:token" element={<InviteAccept />} />
+    <ErrorBoundary>
+      <SessionProvider>
+        <BrowserRouter>
+          <Suspense fallback={<Waiting />}>
+            <Routes>
+              <Route element={<SignedOutOnly />}>
+                <Route path="/login" element={<Login />} />
+                <Route path="/register" element={<Register />} />
+                <Route path="/forgot-password" element={<ForgotPassword />} />
+              </Route>
+              {/* Links from emails work whether or not someone is signed in */}
+              <Route path="/reset-password/:token" element={<ResetPassword />} />
+              <Route path="/verify-email/:token" element={<VerifyEmail />} />
+              <Route path="/invite/:token" element={<InviteAccept />} />
 
-        {/* Onboarding — protected but no sidebar */}
-        <Route path="/onboarding" element={
-          <ProtectedRoute><Onboarding /></ProtectedRoute>
-        } />
-
-        {/* Protected app routes */}
-        <Route path="/dashboard"  element={<ProtectedRoute><ProtectedLayout><ExecutiveDashboard /></ProtectedLayout></ProtectedRoute>} />
-        <Route path="/operations" element={<ProtectedRoute><ProtectedLayout><SecurityOpsDashboard /></ProtectedLayout></ProtectedRoute>} />
-        <Route path="/compliance" element={<ProtectedRoute><ProtectedLayout><ComplianceDashboard /></ProtectedLayout></ProtectedRoute>} />
-        <Route path="/devices"    element={<ProtectedRoute><ProtectedLayout><AssetDashboard /></ProtectedLayout></ProtectedRoute>} />
-        <Route path="/scans"      element={<ProtectedRoute><ProtectedLayout><Scans /></ProtectedLayout></ProtectedRoute>} />
-        <Route path="/scans/:id"  element={<ProtectedRoute><ProtectedLayout><ScanDetail /></ProtectedLayout></ProtectedRoute>} />
-        <Route path="/quick-scan" element={<ProtectedRoute><ProtectedLayout><QuickScan /></ProtectedLayout></ProtectedRoute>} />
-        <Route path="/risk"       element={<ProtectedRoute><ProtectedLayout><RiskDashboard /></ProtectedLayout></ProtectedRoute>} />
-        <Route path="/reports"    element={<ProtectedRoute><ProtectedLayout><ReportingDashboard /></ProtectedLayout></ProtectedRoute>} />
-        <Route path="/billing"    element={<ProtectedRoute><ProtectedLayout><Billing /></ProtectedLayout></ProtectedRoute>} />
-        <Route path="/settings"   element={<ProtectedRoute><ProtectedLayout><Settings /></ProtectedLayout></ProtectedRoute>} />
-
-        {/* Default redirect */}
-        <Route path="/" element={<Navigate to="/dashboard" replace />} />
-        <Route path="*" element={<Navigate to="/dashboard" replace />} />
-      </Routes>
-    </Router>
-    </ThemeProvider>
+              <Route element={<SignedInOnly />}>
+                <Route element={<Layout />}>
+                  <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/findings" element={<Findings />} />
+                  <Route path="/devices" element={<Devices />} />
+                  <Route path="/devices/:id" element={<DeviceDetail />} />
+                  <Route path="/scans" element={<Scans />} />
+                  <Route path="/scans/:id" element={<ScanDetail />} />
+                  <Route path="/quick-scan" element={<QuickScan />} />
+                  <Route path="/compliance" element={<Compliance />} />
+                  <Route path="/reports" element={<Reports />} />
+                  <Route path="/settings" element={<Settings />} />
+                  <Route path="/billing" element={<Billing />} />
+                  <Route path="/onboarding" element={<Onboarding />} />
+                  {/* Pages that were merged into others */}
+                  <Route path="/operations" element={<Navigate to="/findings" replace />} />
+                  <Route path="/risk" element={<Navigate to="/devices" replace />} />
+                  <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                  <Route path="*" element={<NotFound />} />
+                </Route>
+              </Route>
+            </Routes>
+          </Suspense>
+        </BrowserRouter>
+      </SessionProvider>
+    </ErrorBoundary>
   )
 }

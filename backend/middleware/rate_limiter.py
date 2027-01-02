@@ -1,63 +1,80 @@
 """
-rate_limiter.py - Request rate limiting middleware
+Sliding-window rate limiting, held in memory.
+
+Counters are per process. Move them to Redis before running more than one worker.
 """
-from fastapi import Request, HTTPException, status
-from datetime import datetime, timedelta
-from sqlalchemy.orm import Session
-from collections import defaultdict
+import math
+import threading
 import time
+from collections import deque
+
+from fastapi import HTTPException, Request, status
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from starlette.responses import JSONResponse
+
+from config_env import CLIENT_IP_HEADER
+
+EXEMPT_PATHS = {"/", "/health", "/health/ready"}
+
+
+def client_ip(request: Request) -> str:
+    """Real client IP. Only trusts a proxy header that was configured explicitly."""
+    if CLIENT_IP_HEADER:
+        forwarded = request.headers.get(CLIENT_IP_HEADER, "").split(",")[0].strip()
+        if forwarded:
+            return forwarded[:45]
+    return request.client.host if request.client else "unknown"
+
 
 class RateLimiter:
-    """In-memory rate limiter (use Redis for distributed deployments)"""
-    
+    SWEEP_INTERVAL = 300
+
     def __init__(self):
-        self.requests = defaultdict(list)
-        self.limits = {
-            "global": 10000,      # 10,000 per hour globally
-            "per_org": 5000,      # 5,000 per hour per organization
-            "per_ip": 1000,       # 1,000 per hour per IP
-            "auth": 10,           # 10 login attempts per 15 minutes
-        }
-    
-    def check_rate_limit(
-        self,
-        identifier: str,
-        limit_type: str = "per_org",
-        window_seconds: int = 3600
-    ) -> bool:
-        """Check if request is within rate limit"""
-        now = time.time()
-        key = f"{limit_type}:{identifier}"
-        
-        # Remove old requests outside the window
-        self.requests[key] = [
-            req_time for req_time in self.requests[key]
-            if now - req_time < window_seconds
-        ]
-        
-        # Check against limit
-        limit = self.limits.get(limit_type, 1000)
-        if len(self.requests[key]) >= limit:
-            return False
-        
-        # Record this request
-        self.requests[key].append(now)
-        return True
-    
-    def get_remaining(
-        self,
-        identifier: str,
-        limit_type: str = "per_org"
-    ) -> int:
-        """Get remaining requests in current window"""
-        key = f"{limit_type}:{identifier}"
-        limit = self.limits.get(limit_type, 1000)
-        return max(0, limit - len(self.requests.get(key, [])))
+        self._hits = {}  # key -> (window_seconds, deque of timestamps)
+        self._lock = threading.Lock()
+        self._next_sweep = 0.0
+
+    def hit(self, key: str, limit: int, window_seconds: int) -> int:
+        """Record a request. Returns 0 if allowed, else the seconds to wait."""
+        now = time.monotonic()
+        with self._lock:
+            self._sweep(now)
+            _, hits = self._hits.setdefault(key, (window_seconds, deque()))
+            while hits and now - hits[0] >= window_seconds:
+                hits.popleft()
+            if len(hits) >= limit:
+                return max(1, math.ceil(window_seconds - (now - hits[0])))
+            hits.append(now)
+            return 0
+
+    def _sweep(self, now: float) -> None:
+        """Forget idle clients so the table cannot grow forever."""
+        if now < self._next_sweep:
+            return
+        self._next_sweep = now + self.SWEEP_INTERVAL
+        idle = [key for key, (window, hits) in self._hits.items() if not hits or now - hits[-1] >= window]
+        for key in idle:
+            del self._hits[key]
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
 
 
 rate_limiter = RateLimiter()
+
+
+def enforce_rate_limit(request: Request, scope: str, limit: int, window_seconds: int = 900, subject: str = "") -> None:
+    """Raise 429 when this client (optionally for one subject, such as an email) goes over the limit."""
+    key = f"{scope}:{client_ip(request)}:{subject.strip().lower()}"
+    retry_after = rate_limiter.hit(key, limit, window_seconds)
+    if retry_after:
+        minutes = math.ceil(retry_after / 60)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many attempts. Try again in {minutes} minute{'s' if minutes != 1 else ''}.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 class RateLimiterMiddleware(BaseHTTPMiddleware):
@@ -67,50 +84,14 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
         self.window_seconds = window_seconds
 
     async def dispatch(self, request: Request, call_next):
-        if request.url.path in ["/health", "/ready", "/api/docs", "/api/openapi.json"]:
+        if request.url.path in EXEMPT_PATHS:
             return await call_next(request)
 
-        client_ip = request.client.host if request.client else "anonymous"
-        if not rate_limiter.check_rate_limit(client_ip, "global", window_seconds=self.window_seconds):
-            return Response(
-                content='{"detail":"Too many requests"}',
+        retry_after = rate_limiter.hit(f"global:{client_ip(request)}", self.requests_limit, self.window_seconds)
+        if retry_after:
+            return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                media_type="application/json",
+                content={"detail": "Too many requests"},
+                headers={"Retry-After": str(retry_after)},
             )
-
         return await call_next(request)
-
-
-async def rate_limit_middleware(request: Request, db: Session = None):
-    """Apply rate limiting to requests"""
-    
-    # Skip rate limiting for health checks
-    if request.url.path in ["/health", "/ready", "/api/docs", "/api/openapi.json"]:
-        return
-    
-    # Get rate limit identifier
-    client_ip = request.client.host
-    org_id = request.headers.get("X-Org-ID", "anonymous")
-    
-    # Check IP-based rate limit (stricter)
-    if not rate_limiter.check_rate_limit(client_ip, "per_ip"):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Too many requests from your IP. Limit: 1000/hour"
-        )
-    
-    # Check organization rate limit
-    if org_id != "anonymous":
-        if not rate_limiter.check_rate_limit(org_id, "per_org"):
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Organization rate limit exceeded. Limit: 5000/hour"
-            )
-    
-    # Check auth endpoint rate limit (stricter for security)
-    if "auth" in request.url.path and request.method == "POST":
-        if not rate_limiter.check_rate_limit(client_ip, "auth", window_seconds=900):  # 15 minutes
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many login attempts. Please try again later."
-            )

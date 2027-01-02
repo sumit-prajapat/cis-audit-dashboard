@@ -8,11 +8,22 @@ from typing import List, Dict, Any
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter, A4
+from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
-from reportlab.lib.enums import TA_CENTER, TA_LEFT
+from xml.sax.saxutils import escape
+from reportlab.lib.enums import TA_CENTER
+
+
+def spreadsheet_safe(value: Any) -> Any:
+    """
+    Stop a spreadsheet from running text as a formula.
+    Hostnames come from scanned machines, so "=HYPERLINK(...)" is a possible value.
+    """
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
 
 
 class ExportService:
@@ -24,12 +35,12 @@ class ExportService:
         output = io.StringIO()
         writer = csv.DictWriter(output, fieldnames=headers)
         writer.writeheader()
-        writer.writerows(data)
+        writer.writerows({key: spreadsheet_safe(value) for key, value in row.items()} for row in data)
         output.seek(0)
         return output
     
     @staticmethod
-    def generate_excel(data: List[Dict[str, Any]], sheet_name: str = "Report") -> io.BytesIO:
+    def generate_excel(data: List[Dict[str, Any]], sheet_name: str = "Report", headers: List[str] = None) -> io.BytesIO:
         """Generate Excel file from data"""
         wb = Workbook()
         ws = wb.active
@@ -39,11 +50,8 @@ class ExportService:
         header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
         header_font = Font(bold=True, color="FFFFFF", size=12)
         
-        if not data:
-            return io.BytesIO()
-        
         # Add headers
-        headers = list(data[0].keys())
+        headers = headers or (list(data[0].keys()) if data else [])
         for col_idx, header in enumerate(headers, 1):
             cell = ws.cell(row=1, column=col_idx, value=header.replace('_', ' ').title())
             cell.fill = header_fill
@@ -57,18 +65,12 @@ class ExportService:
                 # Format datetime objects
                 if isinstance(value, datetime):
                     value = value.strftime("%Y-%m-%d %H:%M:%S")
-                ws.cell(row=row_idx, column=col_idx, value=value)
+                ws.cell(row=row_idx, column=col_idx, value=spreadsheet_safe(value))
         
         # Auto-adjust column widths
         for column in ws.columns:
-            max_length = 0
             column_letter = column[0].column_letter
-            for cell in column:
-                try:
-                    if len(str(cell.value)) > max_length:
-                        max_length = len(cell.value)
-                except:
-                    pass
+            max_length = max(len(str(cell.value or "")) for cell in column)
             adjusted_width = min(max_length + 2, 50)
             ws.column_dimensions[column_letter].width = adjusted_width
         
@@ -106,8 +108,8 @@ class ExportService:
         )
         
         # Title
-        story.append(Paragraph(f"Security Compliance Report", title_style))
-        story.append(Paragraph(f"<b>{org_name}</b>", styles['Normal']))
+        story.append(Paragraph("Security Compliance Report", title_style))
+        story.append(Paragraph(f"<b>{escape(org_name)}</b>", styles['Normal']))
         story.append(Spacer(1, 0.3*inch))
         
         # Report metadata
@@ -194,7 +196,7 @@ class ExportService:
             
             checks_data = [['Check ID', 'Title', 'Status', 'Severity']]
             
-            for check in scan_data['checks'][:20]:  # Limit to first 20 checks
+            for check in scan_data['checks']:
                 checks_data.append([
                     check.get('check_id', '')[:15],
                     check.get('title', '')[:40],
@@ -202,7 +204,7 @@ class ExportService:
                     check.get('severity', '')
                 ])
             
-            checks_table = Table(checks_data, colWidths=[1*inch, 3*inch, 1*inch, 1*inch])
+            checks_table = Table(checks_data, colWidths=[1*inch, 3*inch, 1*inch, 1*inch], repeatRows=1)
             checks_table.setStyle(TableStyle([
                 ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1e40af')),
                 ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),

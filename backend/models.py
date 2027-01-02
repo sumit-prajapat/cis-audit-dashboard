@@ -4,7 +4,7 @@ Enhanced with: RBAC, Audit Logging, Compliance Frameworks, Advanced Fields
 """
 from sqlalchemy import (
     Column, String, Integer, Boolean, DateTime, Float,
-    ForeignKey, Text, Enum as SAEnum, JSON, Index
+    ForeignKey, Text, JSON, Index
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -323,6 +323,14 @@ class Scan(Base):
     @property
     def scanned_at(self):
         return self.created_at
+
+    @property
+    def hostname(self):
+        return self.device.hostname if self.device else None
+
+    @property
+    def os_type(self):
+        return self.device.os_type if self.device else None
 
     @property
     def results(self):

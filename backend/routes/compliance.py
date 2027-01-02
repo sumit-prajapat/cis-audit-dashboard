@@ -1,179 +1,154 @@
 """
 routes/compliance.py — Compliance Mapping API
-Generates mapped scores for NIST, ISO, PCI, SOC2, HIPAA based on raw CIS scan data.
+Maps CIS scan results onto NIST CSF, ISO 27001, PCI DSS and SOC 2 controls.
+
+The mapping covers only the controls these checks give evidence for. A score here
+describes that subset. It is not a certification result for the whole framework.
 """
+from collections import defaultdict
+from typing import Dict, Optional
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import func
-from typing import List, Dict
 
 from database import get_db
-from models import Device, Scan, ScanCheck, Organization
+from models import ScanCheck
 from routes.auth import get_current_user
+from services.posture_service import latest_scans
 
 router = APIRouter()
 
-# ── Mock Mapping Definitions ──────────────────────────────────────────────
-# In a full enterprise scenario, these would be in the ComplianceControl table.
-FRAMEWORK_MAPPINGS = {
+ACCOUNT_POLICY = ["WIN-ACC-001", "WIN-ACC-002", "WIN-ACC-003", "WIN-ACC-004", "LNX-PWD-001", "LNX-PWD-002", "LNX-PWD-003"]
+PRIVILEGED_ACCESS = ["WIN-USR-001", "WIN-USR-002", "WIN-USR-003", "WIN-SEC-002", "LNX-SSH-001", "LNX-SSH-003"]
+REMOTE_ACCESS = ["WIN-RDP-001", "WIN-RDP-002", "LNX-SSH-001", "LNX-SSH-002", "LNX-SSH-003", "LNX-SSH-004", "LNX-SSH-005"]
+FIREWALL = ["WIN-FW-001", "WIN-FW-002", "WIN-FW-003", "LNX-FW-001", "LNX-FW-002"]
+MALWARE = ["WIN-AV-001", "WIN-AV-002"]
+PATCHING = ["WIN-UPD-001"]
+LOGGING = ["WIN-AUD-001", "WIN-AUD-002", "WIN-AUD-003"]
+UNNEEDED_SERVICES = [
+    "WIN-SVC-001", "WIN-SVC-002", "WIN-SVC-003", "WIN-SEC-003",
+    "LNX-SVC-001", "LNX-SVC-002", "LNX-SVC-003", "LNX-SVC-004",
+]
+DISK_ENCRYPTION = ["WIN-SEC-001"]
+SESSION_LOCK = ["WIN-SEC-004"]
+SYSTEM_INTEGRITY = ["LNX-SYS-001", "LNX-SYS-002", "LNX-SYS-003", "LNX-SYS-004", "LNX-CRON-001"]
+
+# framework -> control -> (what the control asks for, checks that give evidence)
+FRAMEWORKS = {
     "NIST CSF": {
-        "ID.AM-1": ["WIN-SVC-001", "LNX-SVC-001"],
-        "PR.AC-1": ["WIN-ACC-001", "WIN-ACC-002", "WIN-ACC-003", "WIN-ACC-004", "LNX-PWD-001", "LNX-PWD-002"],
-        "PR.AC-4": ["WIN-USR-001", "WIN-USR-002", "LNX-SSH-001", "LNX-SSH-003"],
-        "PR.PT-4": ["WIN-FW-001", "WIN-FW-002", "WIN-FW-003", "LNX-FW-001", "LNX-FW-002"],
-        "PR.DS-5": ["WIN-AV-001", "WIN-UPD-001", "LNX-SYS-002"]
+        "PR.AC-1": ("Identities and credentials are managed", ACCOUNT_POLICY),
+        "PR.AC-3": ("Remote access is managed", REMOTE_ACCESS),
+        "PR.AC-4": ("Access permissions follow least privilege", PRIVILEGED_ACCESS),
+        "PR.DS-1": ("Data at rest is protected", DISK_ENCRYPTION),
+        "PR.IP-1": ("A secure configuration baseline is maintained", SYSTEM_INTEGRITY + PATCHING),
+        "PR.PT-1": ("Audit logs are recorded", LOGGING),
+        "PR.PT-3": ("Systems provide only essential functions", UNNEEDED_SERVICES),
+        "PR.PT-4": ("Networks are protected", FIREWALL),
+        "DE.CM-4": ("Malicious code is detected", MALWARE),
     },
     "ISO 27001": {
-        "A.9.2.1": ["WIN-ACC-001", "WIN-ACC-002", "LNX-PWD-001", "LNX-PWD-002"],
-        "A.9.2.2": ["WIN-ACC-003", "WIN-ACC-004", "LNX-SSH-002"],
-        "A.13.1.1": ["WIN-FW-001", "WIN-FW-002", "WIN-FW-003", "LNX-FW-001", "LNX-FW-002"],
-        "A.12.4.1": ["WIN-AUD-001", "WIN-AUD-002"]
+        "A.9.2.3": ("Privileged access rights are managed", PRIVILEGED_ACCESS),
+        "A.9.4.3": ("Passwords are managed", ACCOUNT_POLICY),
+        "A.10.1.1": ("Cryptographic controls are used", DISK_ENCRYPTION),
+        "A.11.2.8": ("Unattended equipment is protected", SESSION_LOCK),
+        "A.12.2.1": ("Controls against malware are in place", MALWARE),
+        "A.12.4.1": ("Events are logged", LOGGING),
+        "A.12.6.1": ("Technical vulnerabilities are managed", PATCHING),
+        "A.13.1.1": ("Networks are controlled", FIREWALL),
     },
     "PCI DSS": {
-        "Req 1": ["WIN-FW-001", "WIN-FW-002", "WIN-FW-003", "LNX-FW-001", "LNX-FW-002"],
-        "Req 5": ["WIN-AV-001"],
-        "Req 8": ["WIN-ACC-001", "WIN-ACC-002", "WIN-ACC-003", "WIN-ACC-004", "LNX-PWD-001", "LNX-PWD-002", "LNX-SSH-002"],
-        "Req 10": ["WIN-AUD-001", "WIN-AUD-002"]
+        "Req 1": ("Network security controls are in place", FIREWALL),
+        "Req 2": ("Secure configurations are applied", UNNEEDED_SERVICES + SYSTEM_INTEGRITY),
+        "Req 5": ("Systems are protected from malware", MALWARE),
+        "Req 6": ("Systems are kept patched", PATCHING),
+        "Req 8": ("Users are identified and authenticated", ACCOUNT_POLICY + ["LNX-SSH-002", "WIN-SEC-004"]),
+        "Req 10": ("Access is logged and monitored", LOGGING),
     },
     "SOC 2": {
-        "CC6.1": ["WIN-ACC-001", "WIN-ACC-002", "WIN-ACC-003", "WIN-ACC-004", "LNX-PWD-001", "LNX-PWD-002"],
-        "CC6.6": ["WIN-FW-001", "WIN-FW-002", "WIN-FW-003", "LNX-FW-001", "LNX-FW-002"],
-        "CC6.8": ["WIN-AV-001", "LNX-SYS-002"],
-        "CC7.2": ["WIN-AUD-001", "WIN-AUD-002"]
-    }
+        "CC6.1": ("Logical access is restricted", ACCOUNT_POLICY + DISK_ENCRYPTION),
+        "CC6.3": ("Access follows least privilege", PRIVILEGED_ACCESS),
+        "CC6.6": ("Boundaries are protected from outside threats", FIREWALL + REMOTE_ACCESS),
+        "CC6.8": ("Malicious software is prevented or detected", MALWARE),
+        "CC7.1": ("Vulnerabilities and configuration changes are detected", PATCHING + SYSTEM_INTEGRITY),
+        "CC7.2": ("System components are monitored", LOGGING),
+    },
 }
 
 
-@router.get("/compliance/scores", response_model=Dict[str, float])
-def get_compliance_scores(
-    org_id: str = None,
-    current_user = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Calculate high-level compliance scores across different frameworks for the organization.
-    """
-    target_org_id = org_id or current_user.org_id
+def _status_by_check(db: Session, org_id: str) -> Dict[str, list]:
+    """check_id -> status on each device, from every device's newest scan."""
+    scan_ids = [scan.id for scan in latest_scans(db, org_id)]
+    statuses = defaultdict(list)
+    if scan_ids:
+        rows = db.query(ScanCheck.check_id, ScanCheck.status).filter(ScanCheck.scan_id.in_(scan_ids))
+        for check_id, status in rows:
+            if status != "SKIP":
+                statuses[check_id].append(status)
+    return statuses
 
-    # 1. Get latest scans for all active devices in the org
-    subquery = db.query(
-        Scan.device_id,
-        func.max(Scan.created_at).label("latest_scan_time")
-    ).join(Device).filter(
-        Device.org_id == target_org_id,
-        Device.is_active == True
-    ).group_by(Scan.device_id).subquery()
 
-    latest_scans = db.query(Scan).join(
-        subquery,
-        (Scan.device_id == subquery.c.device_id) &
-        (Scan.created_at == subquery.c.latest_scan_time)
-    ).all()
+def _percentage(passed: int, total: int) -> Optional[float]:
+    return round(passed / total * 100, 2) if total else None
 
-    if not latest_scans:
-        return {fw: 0.0 for fw in FRAMEWORK_MAPPINGS.keys()}
 
-    scan_ids = [scan.id for scan in latest_scans]
-
-    # 2. Get all checks for these latest scans
-    checks = db.query(ScanCheck).filter(ScanCheck.scan_id.in_(scan_ids)).all()
-
-    # Create a quick lookup: check_id -> list of statuses (PASS/FAIL) across the fleet
-    check_status_map = {}
-    for c in checks:
-        if c.check_id not in check_status_map:
-            check_status_map[c.check_id] = []
-        check_status_map[c.check_id].append(c.status)
-
-    # 3. Calculate scores per framework
-    scores = {}
-    for fw_name, controls in FRAMEWORK_MAPPINGS.items():
-        total_mapped_checks = 0
-        total_passed_checks = 0
-
-        for control, mapped_ids in controls.items():
-            for m_id in mapped_ids:
-                if m_id in check_status_map:
-                    total_mapped_checks += len(check_status_map[m_id])
-                    total_passed_checks += sum(1 for status in check_status_map[m_id] if status == "PASS")
-        
-        if total_mapped_checks == 0:
-            scores[fw_name] = 0.0
+def _evaluate(framework: str, statuses: Dict[str, list]) -> Dict:
+    controls = []
+    for control, (title, check_ids) in FRAMEWORKS[framework].items():
+        evidence = [status for check_id in check_ids for status in statuses.get(check_id, [])]
+        passed = evidence.count("PASS")
+        score = _percentage(passed, len(evidence))
+        if score is None:
+            state = "Not assessed"
+        elif score == 100:
+            state = "Compliant"
+        elif score >= 50:
+            state = "Partial"
         else:
-            scores[fw_name] = round((total_passed_checks / total_mapped_checks) * 100, 2)
+            state = "Non-Compliant"
+        controls.append({
+            "control": control,
+            "title": title,
+            "mapped_checks": check_ids,
+            "failing_checks": [
+                check_id for check_id in check_ids if any(status != "PASS" for status in statuses.get(check_id, []))
+            ],
+            "score": score,
+            "status": state,
+            "passed": passed,
+            "total": len(evidence),
+        })
+    assessed = [control for control in controls if control["score"] is not None]
+    return {
+        "framework": framework,
+        "score": _percentage(sum(c["passed"] for c in assessed), sum(c["total"] for c in assessed)),
+        "controls_compliant": sum(control["status"] == "Compliant" for control in assessed),
+        "controls_assessed": len(assessed),
+        "controls_mapped": len(controls),
+        "controls": controls,
+    }
 
-    return scores
+
+@router.get("/compliance/overview")
+def get_compliance_overview(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    """Every framework with its controls and the evidence behind each score."""
+    statuses = _status_by_check(db, current_user.org_id)
+    return {"frameworks": [_evaluate(framework, statuses) for framework in FRAMEWORKS]}
+
+
+@router.get("/compliance/scores", response_model=Dict[str, float])
+def get_compliance_scores(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    """One score per framework for the caller's organization."""
+    statuses = _status_by_check(db, current_user.org_id)
+    return {framework: _evaluate(framework, statuses)["score"] or 0.0 for framework in FRAMEWORKS}
 
 
 @router.get("/compliance/{framework}/details")
 def get_compliance_framework_details(
     framework: str,
-    org_id: str = None,
-    current_user = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    """
-    Get detailed breakdown of a specific framework mapping.
-    """
-    if framework not in FRAMEWORK_MAPPINGS:
+    """Control-by-control breakdown of one framework."""
+    if framework not in FRAMEWORKS:
         raise HTTPException(status_code=404, detail="Framework not found")
-
-    target_org_id = org_id or current_user.org_id
-
-    # Get latest scans
-    subquery = db.query(
-        Scan.device_id,
-        func.max(Scan.created_at).label("latest_scan_time")
-    ).join(Device).filter(
-        Device.org_id == target_org_id,
-        Device.is_active == True
-    ).group_by(Scan.device_id).subquery()
-
-    latest_scans = db.query(Scan).join(
-        subquery,
-        (Scan.device_id == subquery.c.device_id) &
-        (Scan.created_at == subquery.c.latest_scan_time)
-    ).all()
-
-    scan_ids = [scan.id for scan in latest_scans]
-    checks = db.query(ScanCheck).filter(ScanCheck.scan_id.in_(scan_ids)).all()
-
-    check_status_map = {}
-    for c in checks:
-        if c.check_id not in check_status_map:
-            check_status_map[c.check_id] = []
-        check_status_map[c.check_id].append(c.status)
-
-    mapping = FRAMEWORK_MAPPINGS[framework]
-    details = []
-
-    for control, mapped_ids in mapping.items():
-        control_passed = 0
-        control_total = 0
-        for m_id in mapped_ids:
-            if m_id in check_status_map:
-                control_total += len(check_status_map[m_id])
-                control_passed += sum(1 for status in check_status_map[m_id] if status == "PASS")
-        
-        status = "Non-Compliant"
-        score = 0
-        if control_total > 0:
-            score = (control_passed / control_total) * 100
-            if score == 100:
-                status = "Compliant"
-            elif score >= 50:
-                status = "Partial"
-
-        details.append({
-            "control": control,
-            "mapped_checks": mapped_ids,
-            "score": round(score, 2),
-            "status": status,
-            "passed": control_passed,
-            "total": control_total
-        })
-
-    return {
-        "framework": framework,
-        "controls": details
-    }
+    return _evaluate(framework, _status_by_check(db, current_user.org_id))

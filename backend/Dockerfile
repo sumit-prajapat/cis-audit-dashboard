@@ -18,5 +18,5 @@ COPY . .
 # Expose port (will be overridden by Render's $PORT)
 EXPOSE 8000
 
-# Start server directly without migrations (migrations will run via startup event in main.py)
+# The server updates the database schema itself when it starts
 CMD uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1

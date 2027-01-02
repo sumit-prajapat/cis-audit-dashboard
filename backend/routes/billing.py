@@ -6,6 +6,8 @@ Endpoints:
   POST /billing/webhook        → handle Stripe webhook events
   GET  /billing/status         → get current org billing status
 """
+import json
+import logging
 import os
 import stripe
 from fastapi import APIRouter, Depends, HTTPException, Request, Header
@@ -13,16 +15,18 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from datetime import datetime
 
+from config_env import FRONTEND_URL, IS_DEV
 from database import get_db
 from models import Organization, User, PLANS
 from routes.auth import get_current_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 # Stripe configuration
 stripe.api_key = os.getenv("STRIPE_SECRET_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 
 # ── Plan → Stripe price ID mapping ───────────────────────
 # Set these in your Stripe dashboard and add to .env
@@ -31,6 +35,11 @@ STRIPE_PRICE_IDS = {
     "growth":   os.getenv("STRIPE_PRICE_GROWTH",   "price_growth_monthly"),
     "team":     os.getenv("STRIPE_PRICE_TEAM",     "price_team_monthly"),
 }
+
+
+def _require_owner(user: User) -> None:
+    if user.role != "owner":
+        raise HTTPException(status_code=403, detail="Only the organization owner can manage billing")
 
 
 def _get_or_create_stripe_customer(org: Organization, user: User) -> str:
@@ -65,8 +74,6 @@ def get_billing_status(
         Device.org_id == org.id, Device.is_active == True
     ).count()
 
-    plan_info = PLANS.get(org.plan, PLANS["free"])
-
     return {
         "plan":                    org.plan,
         "plan_label":              org.get_plan_label(),
@@ -77,6 +84,7 @@ def get_billing_status(
         "subscription_status":     org.stripe_subscription_status,
         "current_period_end":      org.stripe_current_period_end.isoformat() if org.stripe_current_period_end else None,
         "has_billing":             bool(org.stripe_customer_id),
+        "billing_enabled":         bool(stripe.api_key),
     }
 
 
@@ -91,11 +99,12 @@ def create_checkout_session(
     Create a Stripe Checkout session for plan upgrade.
     Redirects to Stripe hosted page, then back to /billing on success.
     """
+    _require_owner(current_user)
     if plan not in STRIPE_PRICE_IDS:
         raise HTTPException(status_code=400, detail=f"Invalid plan: {plan}. Must be one of: {list(STRIPE_PRICE_IDS.keys())}")
 
     if not stripe.api_key:
-        raise HTTPException(status_code=503, detail="Billing not configured (STRIPE_SECRET_KEY missing)")
+        raise HTTPException(status_code=503, detail="Paid plans are not available yet")
 
     org = db.query(Organization).filter(Organization.id == current_user.org_id).first()
     if not org:
@@ -161,8 +170,9 @@ def create_portal_session(
     Create a Stripe Customer Portal session.
     Allows users to manage payment methods, cancel, and see invoices.
     """
+    _require_owner(current_user)
     if not stripe.api_key:
-        raise HTTPException(status_code=503, detail="Billing not configured")
+        raise HTTPException(status_code=503, detail="Paid plans are not available yet")
 
     org = db.query(Organization).filter(Organization.id == current_user.org_id).first()
     if not org or not org.stripe_customer_id:
@@ -199,21 +209,20 @@ async def stripe_webhook(
     payload = await request.body()
 
     if not STRIPE_WEBHOOK_SECRET:
-        # Dev mode — skip signature verification
+        # Without the secret anyone could post an event that upgrades their own plan.
+        if not IS_DEV:
+            logger.error("Rejected a Stripe webhook because STRIPE_WEBHOOK_SECRET is not set")
+            raise HTTPException(status_code=503, detail="Webhook not configured")
         try:
-            event = stripe.Event.construct_from(
-                stripe.util.convert_to_stripe_object(
-                    stripe.util.json.loads(payload)
-                ), stripe.api_key
-            )
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            event = stripe.Event.construct_from(json.loads(payload), stripe.api_key)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid payload")
     else:
         try:
             event = stripe.Webhook.construct_event(
                 payload, stripe_signature, STRIPE_WEBHOOK_SECRET
             )
-        except stripe.error.SignatureVerificationError:
+        except (ValueError, stripe.error.SignatureVerificationError):
             raise HTTPException(status_code=400, detail="Invalid webhook signature")
 
     # ── Route events ─────────────────────────────────────
@@ -234,20 +243,38 @@ async def stripe_webhook(
 
 # ── Webhook event handlers ────────────────────────────────
 
-def _plan_from_price_id(price_id: str) -> str:
+# Statuses that entitle a customer to the plan. past_due keeps access while Stripe retries the card.
+ENTITLED_STATUSES = {"active", "trialing", "past_due"}
+
+
+def _plan_from_price_id(price_id: str) -> str | None:
     """Reverse lookup: Stripe price ID → plan name."""
     for plan_name, pid in STRIPE_PRICE_IDS.items():
         if pid == price_id:
             return plan_name
-    return "pro"  # fallback
+    return None
+
+
+def _period_end(subscription) -> datetime | None:
+    """Newer Stripe API versions report the billing period on the item, not the subscription."""
+    timestamp = subscription.get("current_period_end")
+    if not timestamp:
+        items = (subscription.get("items") or {}).get("data") or []
+        timestamp = items[0].get("current_period_end") if items else None
+    return datetime.utcfromtimestamp(timestamp) if timestamp else None
+
+
+def _apply_plan(org: Organization, plan: str) -> None:
+    org.plan = plan
+    org.device_limit = PLANS[plan]["device_limit"]
 
 
 def _handle_checkout_completed(session, db: Session):
     """Checkout session completed → link subscription to org."""
     org_id = session.get("metadata", {}).get("org_id")
-    plan   = session.get("metadata", {}).get("plan", "starter")
+    plan   = session.get("metadata", {}).get("plan")
 
-    if not org_id:
+    if not org_id or plan not in STRIPE_PRICE_IDS:
         return
 
     org = db.query(Organization).filter(Organization.id == org_id).first()
@@ -260,9 +287,9 @@ def _handle_checkout_completed(session, db: Session):
     org.stripe_subscription_id     = subscription.id
     org.stripe_subscription_status = subscription.status
     org.stripe_customer_id         = session.customer
-    org.plan                        = plan
-    org.device_limit                = PLANS.get(plan, PLANS["free"])["device_limit"]
-    org.stripe_current_period_end   = datetime.fromtimestamp(subscription.current_period_end)
+    org.stripe_current_period_end  = _period_end(subscription)
+    if subscription.status in ENTITLED_STATUSES:
+        _apply_plan(org, plan)
 
     db.commit()
 
@@ -283,18 +310,24 @@ def _handle_subscription_updated(subscription, db: Session):
         return
 
     # Determine plan from first line item's price ID
-    plan = "starter"
+    plan = None
     if subscription.get("items") and subscription["items"].get("data"):
         price_id = subscription["items"]["data"][0]["price"]["id"]
         plan = _plan_from_price_id(price_id)
+        if not plan:
+            logger.error("Stripe price %s is not mapped to a plan. Check the STRIPE_PRICE_* settings.", price_id)
 
     org.stripe_subscription_id     = subscription.id
     org.stripe_subscription_status = subscription.status
-    org.plan                        = plan
-    org.device_limit                = PLANS.get(plan, PLANS["free"])["device_limit"]
 
-    if subscription.get("current_period_end"):
-        org.stripe_current_period_end = datetime.fromtimestamp(subscription.current_period_end)
+    if subscription.status in ENTITLED_STATUSES:
+        if plan:
+            _apply_plan(org, plan)
+    elif subscription.status in ("unpaid", "canceled", "incomplete_expired"):
+        _apply_plan(org, "free")
+    # "incomplete" means the first payment has not gone through: change nothing yet.
+
+    org.stripe_current_period_end = _period_end(subscription) or org.stripe_current_period_end
 
     db.commit()
 
@@ -308,8 +341,7 @@ def _handle_subscription_deleted(subscription, db: Session):
     if not org:
         return
 
-    org.plan                        = "free"
-    org.device_limit                = PLANS["free"]["device_limit"]
+    _apply_plan(org, "free")
     org.stripe_subscription_status = "canceled"
     org.stripe_subscription_id     = None
 

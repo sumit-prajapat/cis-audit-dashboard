@@ -1,0 +1,6 @@
+# For development and CI. Not installed in production.
+-r requirements.txt
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+httpx>=0.24.0
+flake8>=7.0.0

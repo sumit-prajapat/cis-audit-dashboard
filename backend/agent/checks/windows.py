@@ -7,7 +7,6 @@ We cover the most important Level 1 CIS controls.
 import subprocess
 import winreg  # built-in — Windows registry access
 import ctypes
-import sys
 
 
 # ── Helper ────────────────────────────────────────────────────────────
@@ -32,17 +31,30 @@ def run_powershell(command):
         out = subprocess.check_output(
             ["powershell", "-NoProfile", "-Command", command],
             stderr=subprocess.DEVNULL,
-            timeout=10
+            timeout=45
         )
         return out.decode(errors="ignore").strip()
     except Exception:
         return ""
 
 
+# A setting that could not be read is never reported as passed or failed.
+UNREADABLE = "Could not be read (run the scanner as Administrator)"
+
+
+def is_admin():
+    """True when the scanner runs with administrator rights."""
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
 def get_registry_value(hive, path, name):
     """Read a Windows Registry value. Returns None if not found."""
     try:
-        key = winreg.OpenKey(hive, path)
+        # The 64-bit view, so that a 32-bit Python does not read redirected keys.
+        key = winreg.OpenKey(hive, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
         value, _ = winreg.QueryValueEx(key, name)
         winreg.CloseKey(key)
         return value
@@ -138,16 +150,19 @@ def check_account_lockout_duration():
 
 def check_guest_account_disabled():
     """CIS 2.3.1 — Guest account should be disabled"""
-    out = run_powershell("Get-LocalUser -Name 'Guest' | Select-Object -ExpandProperty Enabled")
-    enabled = out.strip().lower() == "true"
-    status = "FAIL" if enabled else "PASS"
+    # The account is found by its SID because its name can be translated or changed.
+    out = run_powershell("Get-LocalUser | Where-Object {$_.SID -like '*-501'} | Select-Object -ExpandProperty Enabled")
+    status, actual = {
+        "true": ("FAIL", "Enabled"),
+        "false": ("PASS", "Disabled"),
+    }.get(out.lower(), ("WARN", UNREADABLE))
 
     return result(
         "WIN-USR-001",
         "Guest Account Disabled",
         "The built-in Guest account provides unauthenticated access and should be disabled.",
         status, "critical",
-        "Enabled" if enabled else "Disabled", "Disabled",
+        actual, "Disabled",
         "Run: Disable-LocalUser -Name 'Guest'"
     )
 
@@ -156,67 +171,73 @@ def check_administrator_renamed():
     """CIS 2.3.2 — Built-in Administrator should be renamed"""
     out = run_powershell("Get-LocalUser | Where-Object {$_.SID -like '*-500'} | Select-Object -ExpandProperty Name")
     name = out.strip()
-    status = "FAIL" if name.lower() == "administrator" else "PASS"
+    if not name:
+        status = "WARN"
+    else:
+        status = "FAIL" if name.lower() == "administrator" else "PASS"
 
     return result(
         "WIN-USR-002",
         "Administrator Account Renamed",
         "The built-in Administrator account (SID *-500) should be renamed to reduce attack surface.",
         status, "medium",
-        name, "Any name except 'Administrator'",
+        name or UNREADABLE, "Any name except 'Administrator'",
         "Rename via: Local Users and Groups → Users → Right-click Administrator → Rename"
     )
 
 
 # ── Windows Firewall Checks ────────────────────────────────────────────
 
-def check_firewall_domain():
-    """CIS 9.1.1 — Windows Firewall should be ON for Domain profile"""
-    val = get_registry_value(
+def firewall_state(local_profile, policy_profile):
+    """Return (status, text) for one firewall profile. Group Policy overrides the local setting."""
+    value = get_registry_value(
         winreg.HKEY_LOCAL_MACHINE,
-        r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\DomainProfile",
+        rf"SOFTWARE\Policies\Microsoft\WindowsFirewall\{policy_profile}",
         "EnableFirewall"
     )
-    status = "PASS" if val == 1 else "FAIL"
+    if value is None:
+        value = get_registry_value(
+            winreg.HKEY_LOCAL_MACHINE,
+            rf"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\{local_profile}",
+            "EnableFirewall"
+        )
+    if value is None:
+        return "WARN", UNREADABLE
+    return ("PASS", "Enabled") if value == 1 else ("FAIL", "Disabled")
+
+
+def check_firewall_domain():
+    """CIS 9.1.1 — Windows Firewall should be ON for Domain profile"""
+    status, actual = firewall_state("DomainProfile", "DomainProfile")
     return result(
         "WIN-FW-001", "Windows Firewall — Domain Profile",
         "Firewall must be enabled for the Domain network profile.",
         status, "critical",
-        "Enabled" if val == 1 else "Disabled", "Enabled",
+        actual, "Enabled",
         "Enable via: Windows Defender Firewall → Turn Windows Defender Firewall on"
     )
 
 
 def check_firewall_private():
     """CIS 9.2.1 — Windows Firewall should be ON for Private profile"""
-    val = get_registry_value(
-        winreg.HKEY_LOCAL_MACHINE,
-        r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\StandardProfile",
-        "EnableFirewall"
-    )
-    status = "PASS" if val == 1 else "FAIL"
+    status, actual = firewall_state("StandardProfile", "PrivateProfile")
     return result(
         "WIN-FW-002", "Windows Firewall — Private Profile",
         "Firewall must be enabled for Private network profile.",
         status, "critical",
-        "Enabled" if val == 1 else "Disabled", "Enabled",
+        actual, "Enabled",
         "Enable via: Windows Defender Firewall settings"
     )
 
 
 def check_firewall_public():
     """CIS 9.3.1 — Windows Firewall should be ON for Public profile"""
-    val = get_registry_value(
-        winreg.HKEY_LOCAL_MACHINE,
-        r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\PublicProfile",
-        "EnableFirewall"
-    )
-    status = "PASS" if val == 1 else "FAIL"
+    status, actual = firewall_state("PublicProfile", "PublicProfile")
     return result(
         "WIN-FW-003", "Windows Firewall — Public Profile",
         "Firewall must be enabled for Public network profile (most important — untrusted networks).",
         status, "critical",
-        "Enabled" if val == 1 else "Disabled", "Enabled",
+        actual, "Enabled",
         "Enable via: Windows Defender Firewall settings"
     )
 
@@ -230,12 +251,12 @@ def check_rdp_nla():
         r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp",
         "UserAuthentication"
     )
-    status = "PASS" if val == 1 else "FAIL"
+    status = "WARN" if val is None else "PASS" if val == 1 else "FAIL"
     return result(
         "WIN-RDP-001", "RDP Network Level Authentication",
         "RDP connections must use NLA to verify user identity before a full session is established.",
         status, "high",
-        "NLA Enabled" if val == 1 else "NLA Disabled", "NLA Enabled",
+        UNREADABLE if val is None else "NLA Enabled" if val == 1 else "NLA Disabled", "NLA Enabled",
         "Enable NLA: System Properties → Remote → 'Allow connections only from computers running Remote Desktop with NLA'"
     )
 
@@ -282,49 +303,60 @@ def check_windows_update_enabled():
 
 def check_defender_realtime():
     """Check Windows Defender real-time protection is ON"""
-    val = get_registry_value(
-        winreg.HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
-        "DisableRealtimeMonitoring"
-    )
-    # DisableRealtimeMonitoring = 0 or missing → protection ON
-    status = "FAIL" if val == 1 else "PASS"
+    out = run_powershell(
+        "$s = Get-MpComputerStatus -ErrorAction Stop; \"$($s.RealTimeProtectionEnabled)|$($s.AMRunningMode)\""
+    ).lower()
+    enabled, _, mode = out.partition("|")
+    if enabled == "true":
+        status, actual = "PASS", "Enabled"
+    elif enabled == "false" and mode in ("", "normal"):
+        status, actual = "FAIL", "Disabled"
+    else:
+        # Defender steps aside when another antivirus product is installed.
+        status, actual = "WARN", "Defender is not active. Check that another antivirus product is running."
     return result(
         "WIN-AV-001", "Windows Defender Real-Time Protection",
         "Real-time antivirus protection should always be active.",
         status, "critical",
-        "Disabled" if val == 1 else "Enabled", "Enabled",
+        actual, "Enabled",
         "Enable via: Windows Security → Virus & threat protection → Real-time protection"
     )
 
 
 # ── Audit Policy Checks ───────────────────────────────────────────────
 
+def audit_state(subcategory_guid):
+    """Return (status, text) for one audit subcategory. The benchmark asks for success and failure."""
+    # Subcategories are addressed by GUID because their names are translated.
+    out = run_powershell(f"auditpol /get /subcategory:'{subcategory_guid}' /r | ConvertFrom-Csv | "
+                         "ForEach-Object { $_.'Inclusion Setting' }")
+    if not out:
+        return "WARN", UNREADABLE
+    both = "success" in out.lower() and "failure" in out.lower()
+    return ("PASS" if both else "FAIL"), out
+
+
 def check_audit_logon_events():
     """CIS — Logon events should be audited"""
-    out = run_powershell("auditpol /get /subcategory:'Logon' | Select-String 'Logon'")
-    has_audit = "success" in out.lower() or "failure" in out.lower()
-    status = "PASS" if has_audit else "FAIL"
+    status, actual = audit_state("{0CCE9215-69AE-11D9-BED3-505054503030}")
     return result(
         "WIN-AUD-001", "Audit Logon Events",
         "Windows should log both successful and failed logon attempts.",
         status, "high",
-        out.strip() if out else "No auditing", "Success and Failure",
-        "Enable via: Local Security Policy → Audit Policy → Audit logon events"
+        actual, "Success and Failure",
+        "Run as Administrator: auditpol /set /subcategory:\"Logon\" /success:enable /failure:enable"
     )
 
 
 def check_audit_account_logon():
     """CIS — Account logon events should be audited"""
-    out = run_powershell("auditpol /get /subcategory:'Credential Validation' | Select-String 'Credential'")
-    has_audit = "success" in out.lower() or "failure" in out.lower()
-    status = "PASS" if has_audit else "FAIL"
+    status, actual = audit_state("{0CCE923F-69AE-11D9-BED3-505054503030}")
     return result(
         "WIN-AUD-002", "Audit Account Logon Events",
         "Credential validation events should be logged.",
         status, "high",
-        out.strip() if out else "No auditing", "Success and Failure",
-        "Enable via: Local Security Policy → Advanced Audit Policy → Account Logon"
+        actual, "Success and Failure",
+        "Run as Administrator: auditpol /set /subcategory:\"Credential Validation\" /success:enable /failure:enable"
     )
 
 
@@ -332,14 +364,16 @@ def check_audit_account_logon():
 
 def check_service_disabled(service_name, check_id, title, description):
     """Generic helper to check if a risky service is disabled."""
-    out = run_powershell(f"Get-Service -Name '{service_name}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty StartType")
-    running = "disabled" not in out.lower() if out else False
-    status = "WARN" if running else "PASS"
+    start = get_registry_value(
+        winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{service_name}", "Start"
+    )
+    status = "PASS" if start in (None, 4) else "WARN"
+    actual = {None: "Not installed", 2: "Starts automatically", 3: "Starts on demand", 4: "Disabled"}.get(start, str(start))
     return result(
         check_id, title, description,
         status, "medium",
-        out.strip() if out else "Not found",
-        "Disabled",
+        actual,
+        "Disabled or not installed",
         f"Disable via: services.msc → find '{service_name}' → Properties → Startup type: Disabled"
     )
 
@@ -350,12 +384,12 @@ def check_bitlocker_status():
     """Check if BitLocker encryption is enabled on system drive"""
     out = run_powershell("Get-BitLockerVolume -MountPoint C: | Select-Object -ExpandProperty VolumeStatus")
     encrypted = "FullyEncrypted" in out or "EncryptionInProgress" in out
-    status = "PASS" if encrypted else "FAIL"
+    status = "WARN" if not out else "PASS" if encrypted else "FAIL"
     return result(
         "WIN-SEC-001", "BitLocker Drive Encryption",
         "System drive should be encrypted with BitLocker to protect data at rest.",
         status, "high",
-        out.strip() if out else "Not Encrypted", "FullyEncrypted",
+        out or UNREADABLE, "FullyEncrypted",
         "Enable BitLocker: Control Panel → System and Security → BitLocker Drive Encryption"
     )
 
@@ -367,12 +401,12 @@ def check_uac_enabled():
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
         "EnableLUA"
     )
-    status = "PASS" if val == 1 else "FAIL"
+    status = "WARN" if val is None else "PASS" if val == 1 else "FAIL"
     return result(
         "WIN-SEC-002", "User Account Control (UAC) Enabled",
         "UAC should be enabled to prevent unauthorized system changes.",
         status, "critical",
-        "Enabled" if val == 1 else "Disabled", "Enabled",
+        UNREADABLE if val is None else "Enabled" if val == 1 else "Disabled", "Enabled",
         "Enable UAC: Control Panel → User Accounts → Change User Account Control settings"
     )
 
@@ -381,12 +415,12 @@ def check_smb_v1_disabled():
     """Check if SMBv1 protocol is disabled (known vulnerability)"""
     out = run_powershell("Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol | Select-Object -ExpandProperty State")
     disabled = "Disabled" in out
-    status = "PASS" if disabled else "FAIL"
+    status = "WARN" if not out else "PASS" if disabled else "FAIL"
     return result(
         "WIN-SEC-003", "SMBv1 Protocol Disabled",
         "SMBv1 has critical vulnerabilities (WannaCry, NotPetya) and must be disabled.",
         status, "critical",
-        out.strip() if out else "Unknown", "Disabled",
+        out or UNREADABLE, "Disabled",
         "Disable SMBv1: PowerShell as Admin → Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol"
     )
 
@@ -395,7 +429,7 @@ def check_windows_defender_signatures():
     """Check if Windows Defender signatures are up to date"""
     out = run_powershell("Get-MpComputerStatus | Select-Object -ExpandProperty AntivirusSignatureAge")
     try:
-        age = int(out.strip()) if out else 999
+        age = int(out)
         status = "PASS" if age <= 7 else "FAIL"
         age_str = f"{age} days old"
     except:
@@ -430,9 +464,9 @@ def check_powershell_logging():
 
 def check_local_admin_count():
     """Check number of local administrators (should be minimal)"""
-    out = run_powershell("Get-LocalGroupMember -Group 'Administrators' | Measure-Object | Select-Object -ExpandProperty Count")
+    out = run_powershell("Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop | Measure-Object | Select-Object -ExpandProperty Count")
     try:
-        count = int(out.strip()) if out else 0
+        count = int(out)
         status = "PASS" if count <= 2 else "WARN"
     except:
         count = "Unknown"
@@ -442,7 +476,7 @@ def check_local_admin_count():
         "WIN-USR-003", "Local Administrator Count",
         "Minimize number of users with local administrator privileges.",
         status, "medium",
-        f"{count} administrators", "2 or fewer",
+        UNREADABLE if count == "Unknown" else f"{count} administrators", "2 or fewer",
         "Remove unnecessary admin users: Computer Management → Local Users and Groups"
     )
 
@@ -480,6 +514,8 @@ def run_windows_checks():
     """Run all Windows CIS checks and return a list of results."""
     print("  Running Windows 11 CIS Benchmark checks (Parallel Execution)...")
     print("  These checks read YOUR actual system configuration...\n")
+    if not is_admin():
+        print("  ⚠️  Not running as Administrator. Some settings cannot be read and will show as warnings.\n")
 
     checks = [
         # Account policy
@@ -515,14 +551,14 @@ def run_windows_checks():
 
     # Unnecessary services
     risky_services = [
-        ("Telnet",   "WIN-SVC-001", "Telnet Service Disabled",   "Telnet transmits data in plaintext — must be disabled."),
+        ("TlntSvr",  "WIN-SVC-001", "Telnet Service Disabled",   "Telnet transmits data in plaintext — must be disabled."),
         ("RemoteRegistry", "WIN-SVC-002", "Remote Registry Disabled", "Remote Registry allows remote editing of the registry."),
         ("SNMP",     "WIN-SVC-003", "SNMP Service Disabled",     "SNMP v1/v2 have known vulnerabilities."),
     ]
 
     results = []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
         future_to_check = {executor.submit(check_fn): check_fn.__name__ for check_fn in checks}
         for future in concurrent.futures.as_completed(future_to_check):
             try:
@@ -544,6 +580,6 @@ def run_windows_checks():
                 print(f"    ⚠️  Service check failed: {e}")
 
     print(f"\n  ✔ {len(results)} checks completed.")
-    print(f"  📊 These results are specific to THIS device's configuration.")
+    print("  📊 These results are specific to THIS device's configuration.")
     return results
 

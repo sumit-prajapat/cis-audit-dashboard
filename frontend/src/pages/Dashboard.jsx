@@ -1,229 +1,137 @@
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { getScans, getDevices, downloadReport } from '../api'
-import ScoreGauge from '../components/ScoreGauge'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { TrendingDown, TrendingUp } from 'lucide-react'
 import TrendChart from '../components/TrendChart'
-import { ScoreBadge, GradeBadge } from '../components/SeverityBadge'
-import { FileDown, Monitor, ScanLine, TrendingUp, TrendingDown, Minus, Activity } from 'lucide-react'
+import { Empty, Load, Notice, PageHeader, Panel, ResultBar, Score, Severity } from '../components/ui'
+import { useApi } from '../hooks/useApi'
+import { useSession } from '../hooks/useSession'
+import { SEVERITIES, count, formatAgo, formatDate, osName } from '../lib/format'
 
-function Skeleton({ h = 120 }) {
-  return <div className="skeleton" style={{ height:h, borderRadius:12 }}/>
+const RANGES = [7, 30, 90]
+
+/** The state of the fleet in one sentence, worst news first. */
+function posture({ devices, severity }) {
+  const urgent = severity.critical + severity.high
+  const open = SEVERITIES.reduce((sum, key) => sum + severity[key], 0)
+  const fleet = count(devices.scanned, 'device')
+  if (severity.critical) return `${count(severity.critical, 'critical problem')} to fix across ${fleet}`
+  if (urgent) return `No critical problems. ${count(urgent, 'high-severity problem')} to fix across ${fleet}`
+  if (open) return `Only medium and low-severity problems remain across ${fleet}`
+  return `Every check passes on ${fleet}`
 }
 
-function StatCard({ label, value, sub, icon:Icon, color='#e2e8f0', delta, delay='' }) {
-  const deltaEl = delta != null
-    ? delta > 0  ? <span style={{ color:'#00ff88', fontSize:10, fontFamily:'JetBrains Mono' }}>▲ +{delta}%</span>
-    : delta < 0  ? <span style={{ color:'#ff4566', fontSize:10, fontFamily:'JetBrains Mono' }}>▼ {delta}%</span>
-    : <span style={{ color:'#4a6080', fontSize:10, fontFamily:'JetBrains Mono' }}>— 0%</span>
-    : null
-
+function ScoreChange({ data }) {
+  if (data.score_change == null) return null
+  const change = Math.round(data.score_change)
+  if (!change) return <span className="text-soft">No change since {formatDate(data.score_change_since)}</span>
+  const Icon = change > 0 ? TrendingUp : TrendingDown
   return (
-    <div className={`card card-glow fade-up ${delay}`}
-      style={{ flex:1, minWidth:140, display:'flex', flexDirection:'column', gap:12 }}>
-      <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start' }}>
-        <div style={{ fontFamily:'JetBrains Mono', fontSize:9, color:'#4a6080', letterSpacing:2, textTransform:'uppercase' }}>
-          {label}
-        </div>
-        <div style={{ width:32, height:32, borderRadius:8, background:`${color}15`,
-          border:`1px solid ${color}25`, display:'flex', alignItems:'center', justifyContent:'center' }}>
-          <Icon size={14} color={color}/>
-        </div>
-      </div>
-      <div style={{ fontFamily:'JetBrains Mono', fontSize:28, fontWeight:800, color, lineHeight:1 }}>
-        {value}
-      </div>
-      <div style={{ display:'flex', gap:8, alignItems:'center' }}>
-        {sub && <span style={{ fontSize:12, color:'#4a6080' }}>{sub}</span>}
-        {deltaEl}
-      </div>
+    <span className="inline-flex items-center gap-1.5">
+      <Icon size={17} className={change > 0 ? 'text-pass' : 'text-fail'} aria-hidden />
+      <span>{change > 0 ? 'Up' : 'Down'} {count(Math.abs(change), 'point')} since {formatDate(data.score_change_since)}</span>
+    </span>
+  )
+}
+
+function FirstScan() {
+  const { canScan } = useSession()
+  return (
+    <div className="panel">
+      <Empty title="Scan your first device"
+        action={canScan && <Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>
+        {canScan
+          ? 'The scanner reads security settings on a Windows or Linux computer and uploads the results here. It changes nothing on the device.'
+          : 'Nobody has scanned a device yet. Results will appear here after the first scan.'}
+      </Empty>
     </div>
   )
 }
 
 export default function Dashboard() {
-  const [scans,   setScans]   = useState([])
-  const [devices, setDevices] = useState([])
-  const [loading, setLoading] = useState(true)
-  const navigate = useNavigate()
-
-  useEffect(() => {
-    Promise.all([getScans(), getDevices()])
-      .then(([s, d]) => { setScans(s.data); setDevices(d.data) })
-      .finally(() => setLoading(false))
-  }, [])
-
-  if (loading) return (
-    <div style={{ flex:1, padding:32, display:'flex', flexDirection:'column', gap:20 }}>
-      <div style={{ display:'flex', gap:16 }}>
-        {[...Array(4)].map((_,i) => <Skeleton key={i} h={110}/>)}
-      </div>
-      <div style={{ display:'grid', gridTemplateColumns:'1fr 2fr', gap:20 }}>
-        <Skeleton h={280}/><Skeleton h={280}/>
-      </div>
-      <Skeleton h={240}/>
-    </div>
-  )
-
-  const latest   = scans[0]
-  const prev     = scans[1]
-  const delta    = latest && prev ? Math.round(latest.score - prev.score) : null
-  const avgScore = scans.length ? Math.round(scans.reduce((a,s) => a + s.score, 0) / scans.length) : 0
-
-  const latestColor = !latest ? '#4a6080'
-    : latest.score >= 80 ? '#00ff88'
-    : latest.score >= 60 ? '#ffc940'
-    : '#ff4566'
+  const [days, setDays] = useState(30)
+  const overview = useApi(`/api/analytics/overview?days=${days}`)
 
   return (
-    <div style={{ flex:1, padding:'28px 32px', overflowY:'auto' }}>
-      {/* Header */}
-      <div className="fade-up" style={{ marginBottom:28 }}>
-        <h1 style={{ fontFamily:'JetBrains Mono', fontSize:20, fontWeight:800, color:'#e2e8f0', letterSpacing:1 }}>
-          Security Dashboard
-        </h1>
-        <p style={{ color:'#4a6080', fontSize:13, marginTop:4 }}>
-          CIS Benchmark Compliance Overview
-          {latest && <span style={{ marginLeft:12, color:'#2a3850' }}>·</span>}
-          {latest && <span style={{ marginLeft:12, fontSize:11, color:'#4a6080', fontFamily:'JetBrains Mono' }}>
-            Last scan: {new Date(latest.scanned_at).toLocaleString()}
-          </span>}
-        </p>
-      </div>
-
-      {/* Stat Cards */}
-      <div style={{ display:'flex', gap:14, marginBottom:24, flexWrap:'wrap' }}>
-        <StatCard
-          label="Latest Score"
-          value={latest ? `${Math.round(latest.score)}%` : 'N/A'}
-          color={latestColor}
-          icon={Activity}
-          delta={delta}
-          sub={latest ? `${latest.passed} passed, ${latest.failed} failed` : 'No scans yet'}
-          delay="d1"
-        />
-        <StatCard label="Total Scans" value={scans.length} color="#00d4ff" icon={ScanLine}
-          sub={scans.length > 0 ? `Last 30 days` : 'Run agent to start'} delay="d1"/>
-        <StatCard label="Devices"     value={devices.length} color="#a78bfa" icon={Monitor}
-          sub={`${devices.length} machine${devices.length !== 1 ? 's' : ''} registered`} delay="d2"/>
-        <StatCard label="Avg Score"   value={`${avgScore}%`} color="#ffc940" icon={TrendingUp}
-          sub="Across all scans" delay="d2"/>
-      </div>
-
-      {/* Gauge + Trend */}
-      <div style={{ display:'grid', gridTemplateColumns:'auto 1fr', gap:18, marginBottom:18 }}>
-        {/* Gauge card */}
-        <div className="card card-glow fade-up d2" style={{ display:'flex', flexDirection:'column', alignItems:'center', gap:16, padding:28, minWidth:220 }}>
-          <div style={{ fontFamily:'JetBrains Mono', fontSize:9, color:'#4a6080', letterSpacing:2 }}>
-            LATEST SCAN
-          </div>
-          <ScoreGauge score={latest?.score || 0} size={186}/>
-          {latest && (
-            <div style={{ width:'100%', display:'flex', flexDirection:'column', gap:8 }}>
-              {/* Pass/fail/warn breakdown */}
-              <div style={{ display:'flex', gap:6 }}>
-                {[
-                  { label:'PASS', value:latest.passed,   color:'#00ff88' },
-                  { label:'FAIL', value:latest.failed,   color:'#ff4566' },
-                  { label:'WARN', value:latest.warnings, color:'#ffc940' },
-                ].map(s => (
-                  <div key={s.label} style={{ flex:1, textAlign:'center', padding:'8px 4px',
-                    background:`${s.color}0a`, border:`1px solid ${s.color}25`, borderRadius:6 }}>
-                    <div style={{ fontFamily:'JetBrains Mono', fontSize:16, fontWeight:800, color:s.color }}>{s.value}</div>
-                    <div style={{ fontFamily:'JetBrains Mono', fontSize:8, color:'#4a6080', marginTop:2 }}>{s.label}</div>
-                  </div>
-                ))}
+    <>
+      <PageHeader title="Overview" actions={
+        <div role="group" aria-label="Time range" className="flex rounded-md border border-line bg-panel p-1">
+          {RANGES.map(range => (
+            <button key={range} onClick={() => setDays(range)} aria-pressed={days === range}
+              className={`rounded px-3 py-1.5 text-sm font-medium ${days === range ? 'bg-accent text-accent-ink' : 'text-soft hover:text-ink'}`}>
+              {range} days
+            </button>
+          ))}
+        </div>
+      } />
+      <Load from={overview}>
+        {data => (data.devices.scanned === 0 ? <FirstScan /> : (
+          <div className="space-y-6">
+            <section className="grid gap-x-10 gap-y-6 lg:grid-cols-[1.25fr_1fr]">
+              <div>
+                <p className="max-w-[24ch] text-3xl font-semibold leading-tight tracking-tight [text-wrap:balance]">{posture(data)}</p>
+                <p className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+                  {data.score != null && <span><strong className="num">{Math.round(data.score)}%</strong> average compliance score</span>}
+                  <ScoreChange data={data} />
+                </p>
               </div>
+              <div className="self-end">
+                <h2 className="mb-3 text-sm font-medium text-soft">Latest results, {count(Object.values(data.checks).reduce((a, b) => a + b, 0), 'check')}</h2>
+                <ResultBar counts={data.checks} />
+              </div>
+            </section>
 
-              {/* Delta badge */}
-              {delta != null && (
-                <div style={{ textAlign:'center', padding:'6px',
-                  background: delta > 0 ? '#00ff8808' : delta < 0 ? '#ff456608' : '#4a608010',
-                  border:`1px solid ${delta > 0 ? '#00ff8825' : delta < 0 ? '#ff456625' : '#4a608030'}`,
-                  borderRadius:6 }}>
-                  <span style={{ fontFamily:'JetBrains Mono', fontSize:11, fontWeight:700,
-                    color: delta > 0 ? '#00ff88' : delta < 0 ? '#ff4566' : '#4a6080' }}>
-                    {delta > 0 ? `▲ +${delta}%` : delta < 0 ? `▼ ${delta}%` : '— No change'} vs previous
-                  </span>
-                </div>
-              )}
+            {(data.devices.stale > 0 || data.devices.never_scanned > 0) && (
+              <Notice kind="warning" action={<Link className="link" to="/devices">View devices</Link>}>
+                {data.devices.stale > 0 && `${count(data.devices.stale, 'device has', 'devices have')} not been scanned for more than ${data.devices.stale_after_days} days. `}
+                {data.devices.never_scanned > 0 && `${count(data.devices.never_scanned, 'device has', 'devices have')} never been scanned.`}
+              </Notice>
+            )}
 
-              <button onClick={() => window.open(downloadReport(latest.id))}
-                className="btn btn-green" style={{ justifyContent:'center', width:'100%' }}>
-                <FileDown size={13}/> PDF Report
-              </button>
+            <div className="grid items-start gap-6 lg:grid-cols-[1.25fr_1fr]">
+              <Panel title="Fix these first" aside={data.findings.length > 0 && <Link className="link" to="/findings">All findings</Link>} flush>
+                {data.findings.length ? (
+                  <ol>
+                    <li className="border-b border-line bg-sunken px-5 py-2 text-sm text-soft">These settings are not yet as they should be.</li>
+                    {data.findings.slice(0, 6).map(finding => (
+                      <li key={finding.check_id} className="border-b border-line last:border-0">
+                        <Link to={`/findings?check=${finding.check_id}`} className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-5 py-3 hover:bg-sunken sm:grid-cols-[1fr_6.5rem_6rem]">
+                          <span className="font-medium">{finding.title}</span>
+                          <span className="text-sm"><Severity value={finding.severity} /></span>
+                          <span className="num text-sm text-soft sm:text-right">{count(finding.devices.length, 'device')}</span>
+                        </Link>
+                      </li>
+                    ))}
+                  </ol>
+                ) : <Empty title="Nothing to fix">Every check passed in the latest scans.</Empty>}
+              </Panel>
+
+              <Panel title="Devices most at risk" aside={<Link className="link" to="/devices">All devices</Link>} flush>
+                <ul>
+                  {data.device_posture.slice(0, 6).map(device => (
+                    <li key={device.device_id} className="border-b border-line last:border-0">
+                      <Link to={`/devices/${device.device_id}`} className="flex items-center justify-between gap-4 px-5 py-3 hover:bg-sunken">
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium">{device.hostname}</span>
+                          <span className="text-sm text-soft">{osName(device.os_type)}, scanned {formatAgo(device.scanned_at)}</span>
+                        </span>
+                        <Score value={device.score} />
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </Panel>
             </div>
-          )}
-          {!latest && (
-            <div style={{ fontFamily:'JetBrains Mono', fontSize:11, color:'#4a6080', textAlign:'center', lineHeight:1.8 }}>
-              No scan data yet.<br/>
-              <span style={{ color:'#00ff88' }}>Run scanner.py</span><br/>
-              to see results.
-            </div>
-          )}
-        </div>
 
-        {/* Trend chart */}
-        <div className="card fade-up d3">
-          <div style={{ fontFamily:'JetBrains Mono', fontSize:9, color:'#4a6080', letterSpacing:2, marginBottom:20 }}>
-            COMPLIANCE TREND
+            <Panel title="Compliance score over time" aside="Average of all devices">
+              {data.trend.filter(point => point.score != null).length > 1
+                ? <TrendChart label="Average compliance score" points={data.trend.map(point => ({
+                    date: point.date, value: point.score, note: point.scans ? count(point.scans, 'scan') : 'No scans that day',
+                  }))} />
+                : <p className="text-soft">The chart appears once there are scans from more than one day.</p>}
+            </Panel>
           </div>
-          <TrendChart scans={scans} height={200}/>
-        </div>
-      </div>
-
-      {/* Recent Scans Table */}
-      <div className="card fade-up d3">
-        <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:20 }}>
-          <div style={{ fontFamily:'JetBrains Mono', fontSize:9, color:'#4a6080', letterSpacing:2 }}>
-            RECENT SCANS
-          </div>
-          <button onClick={() => navigate('/scans')} className="btn btn-ghost"
-            style={{ padding:'5px 12px', fontSize:10 }}>
-            View all →
-          </button>
-        </div>
-        <table className="data-table">
-          <thead>
-            <tr>
-              {['ID', 'Device', 'Score', 'Grade', 'Passed', 'Failed', 'Date'].map(h => (
-                <th key={h}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {scans.slice(0, 6).map((s) => (
-              <tr key={s.id} onClick={() => navigate(`/scans/${s.id}`)}>
-                <td><span style={{ fontFamily:'JetBrains Mono', fontSize:11, color:'#4a6080' }}>#{s.id}</span></td>
-                <td><span style={{ fontFamily:'JetBrains Mono', fontSize:12, color:'#00d4ff' }}>
-                  {devices.find(d => d.id === s.device_id)?.hostname || `Device ${s.device_id}`}
-                </span></td>
-                <td>
-                  <div style={{ display:'flex', alignItems:'center', gap:8 }}>
-                    <div style={{ width:52, height:5, background:'#1a2640', borderRadius:3, overflow:'hidden' }}>
-                      <div style={{ height:'100%', width:`${s.score}%`, borderRadius:3,
-                        background: s.score>=80?'#00ff88':s.score>=60?'#ffc940':'#ff4566' }}/>
-                    </div>
-                    <ScoreBadge score={s.score}/>
-                  </div>
-                </td>
-                <td><GradeBadge score={s.score}/></td>
-                <td><span style={{ fontFamily:'JetBrains Mono', fontSize:12, color:'#00ff88' }}>{s.passed}</span></td>
-                <td><span style={{ fontFamily:'JetBrains Mono', fontSize:12, color:'#ff4566' }}>{s.failed}</span></td>
-                <td><span style={{ fontSize:12, color:'#4a6080' }}>{new Date(s.scanned_at).toLocaleDateString()}</span></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {scans.length === 0 && (
-          <div style={{ textAlign:'center', padding:'48px 40px' }}>
-            <div style={{ fontSize:32, marginBottom:12 }}>🛡️</div>
-            <div style={{ fontFamily:'JetBrains Mono', fontSize:12, color:'#4a6080', lineHeight:2 }}>
-              No scans yet.<br/>
-              Run <span style={{ color:'#00ff88' }}>py scanner.py</span> on your machine to populate this dashboard.
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
+        ))}
+      </Load>
+    </>
   )
 }

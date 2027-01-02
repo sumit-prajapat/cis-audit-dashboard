@@ -1,15 +1,21 @@
-name: CI/CD Pipeline
+name: CI
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [main, develop]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  backend-test:
+  backend:
     runs-on: ubuntu-latest
-    
     services:
       postgres:
         image: postgres:15
@@ -24,93 +30,85 @@ jobs:
           --health-retries 5
         ports:
           - 5432:5432
-    
+    defaults:
+      run:
+        working-directory: backend
     steps:
-    - uses: actions/checkout@v3
-    
-    - name: Set up Python 3.11
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.11'
-    
-    - name: Cache dependencies
-      uses: actions/cache@v3
-      with:
-        path: ~/.cache/pip
-        key: ${{ runner.os }}-pip-${{ hashFiles('backend/requirements.txt') }}
-    
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r backend/requirements.txt
-        pip install pytest flake8 bandit pytest-cov
-    
-    - name: Lint with flake8
-      run: |
-        flake8 backend/ --count --select=E9,F63,F7,F82 --show-source --statistics
-    
-    - name: Security scan with bandit
-      run: |
-        bandit -r backend/ -ll || true
-    
-    - name: Run tests
-      env:
-        APP_ENV: test
-        SECRET_KEY: test-secret-key-for-ci-only
-        DATABASE_URL: postgresql://cistest:testpass@localhost:5432/cisdb_test
-      run: |
-        cd backend && pytest tests/ -v --cov=. --cov-report=term
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: flake8 . --select=E9,F --show-source
+      - name: Tests on SQLite
+        run: pytest -q
+      - name: Tests on PostgreSQL
+        env:
+          TEST_DATABASE_URL: postgresql://cistest:testpass@localhost:5432/cisdb_test
+        run: pytest -q
 
-  frontend-build:
-    runs-on: ubuntu-latest
+  scanner:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, system: linux }
+          - { os: windows-latest, system: windows }
+    runs-on: ${{ matrix.os }}
     steps:
-    - uses: actions/checkout@v3
-    
-    - name: Set up Node.js
-      uses: actions/setup-node@v3
-      with:
-        node-version: '18'
-        cache: 'npm'
-        cache-dependency-path: frontend/package-lock.json
-    
-    - name: Install dependencies
-      run: cd frontend && npm ci
-    
-    - name: Build
-      run: cd frontend && npm run build
-    
-    - name: Upload build artifacts
-      uses: actions/upload-artifact@v3
-      with:
-        name: frontend-build
-        path: frontend/dist/
-  
-  docker-build:
-    runs-on: ubuntu-latest
-    needs: [backend-test, frontend-build]
-    
-    steps:
-    - uses: actions/checkout@v3
-    
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v2
-    
-    - name: Test docker-compose config
-      run: docker-compose config
-    
-    - name: Build images
-      run: docker-compose build
-    
-    - name: Start services
-      run: |
-        docker-compose up -d
-        sleep 15
-    
-    - name: Health check
-      run: |
-        curl -f http://localhost:8000/health || exit 1
-        curl -f http://localhost:8000/health/ready || exit 1
-    
-    - name: Cleanup
-      run: docker-compose down
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run every check on a real machine
+        working-directory: backend/agent
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          python -c "from checks.${{ matrix.system }} import run_${{ matrix.system }}_checks as run; results = run(); assert len(results) >= 19, len(results)"
+      - name: Build the downloadable program
+        working-directory: backend/agent
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          pip install -r requirements.txt pyinstaller
+          python build_launcher.py
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Check for known vulnerabilities
+        run: npm audit --audit-level=high
+      - run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    defaults:
+      run:
+        working-directory: backend/config
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the whole application
+        run: docker compose up --build --detach --wait --wait-timeout 180
+      - name: Check the API and the website
+        run: |
+          curl -fsS http://localhost:8000/health/ready
+          curl -fsS http://localhost:3000/login | grep -q '<div id="root">'
+          curl -fsS http://localhost:3000/downloads/info
+      - name: Show logs
+        if: failure()
+        run: docker compose logs
