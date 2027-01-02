@@ -2,12 +2,12 @@
 Export Routes - API endpoints for generating and downloading reports
 """
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 
 from database import get_db
-from models import Scan, Device, Organization
+from models import Scan, Device
 from routes.auth import get_current_user
 from services.export_service import ExportService
 
@@ -114,68 +114,5 @@ def export_scans_excel(
     return StreamingResponse(
         iter([excel_output.getvalue()]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
-    )
-
-
-@router.get("/exports/scan/{scan_id}/pdf")
-def export_scan_pdf(
-    scan_id: str,
-    current_user=Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Export individual scan as PDF report"""
-    
-    # Get scan with authorization check
-    scan = (
-        db.query(Scan)
-        .join(Device)
-        .filter(Scan.id == scan_id, Device.org_id == current_user.org_id)
-        .first()
-    )
-    
-    if not scan:
-        raise HTTPException(status_code=404, detail="Scan not found")
-    
-    # Get device and org info
-    device = db.query(Device).filter(Device.id == scan.device_id).first()
-    org = db.query(Organization).filter(Organization.id == current_user.org_id).first()
-    
-    # Format scan data for PDF
-    scan_data = {
-        'id': str(scan.id),
-        'device_hostname': device.hostname if device else 'Unknown',
-        'device_os_type': device.os_type if device else 'Unknown',
-        'compliance_score': scan.compliance_score or scan.score or 0,
-        'total_checks': scan.total_checks,
-        'passed_checks': scan.passed_checks or scan.passed,
-        'failed_checks': scan.failed_checks or scan.failed,
-        'warned_checks': scan.warned_checks or scan.warnings or 0,
-        'critical_count': scan.critical_count or 0,
-        'high_count': scan.high_count or 0,
-        'medium_count': scan.medium_count or 0,
-        'low_count': scan.low_count or 0,
-        'checks': [
-            {
-                'check_id': check.check_id,
-                'title': check.title,
-                'status': check.status,
-                'severity': check.severity,
-            }
-            for check in scan.checks
-        ] if hasattr(scan, 'checks') else []
-    }
-    
-    # Generate PDF
-    pdf_output = ExportService.generate_scan_report_pdf(
-        scan_data,
-        org_name=org.name if org else 'Organization'
-    )
-    
-    # Return as downloadable file
-    filename = f"scan_report_{scan_id[:8]}_{datetime.now().strftime('%Y%m%d')}.pdf"
-    return StreamingResponse(
-        iter([pdf_output.getvalue()]),
-        media_type="application/pdf",
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )

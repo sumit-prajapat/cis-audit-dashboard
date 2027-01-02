@@ -6,7 +6,7 @@ import os
 import re
 import secrets
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Form, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer
@@ -25,8 +25,9 @@ from models import (
     User,
     OrgMember,
 )
-from services.auth_service import AuthService
-from services.email_service import send_password_reset_email, send_verification_email
+from services.auth_service import LOCKOUT_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS, AuthService
+from services import two_factor_service
+from services.email_service import send_password_reset_email, send_security_notice, send_verification_email
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,29 @@ class TokenResponse(BaseModel):
     remember_me: bool = False
 
 
+class TwoFactorChallenge(BaseModel):
+    """The password was right. Send `challenge` and a code to /auth/login/two-factor."""
+    two_factor_required: bool = True
+    challenge: str
+
+
+class TwoFactorLoginRequest(BaseModel):
+    challenge: str = Field(max_length=2000)
+    code: str = Field(max_length=40)
+
+
+class TwoFactorPasswordRequest(BaseModel):
+    password: str = Field(max_length=200)
+
+
+class TwoFactorCodeRequest(BaseModel):
+    code: str = Field(max_length=40)
+
+
+class TwoFactorConfirmRequest(TwoFactorPasswordRequest, TwoFactorCodeRequest):
+    pass
+
+
 class SessionOut(BaseModel):
     session_id: str
     created_at: Optional[str]
@@ -160,7 +184,9 @@ def _audit(
     status: str = "success",
     error_message: Optional[str] = None,
     request: Optional[Request] = None,
+    details: Optional[dict] = None,
 ) -> None:
+    """Add a line to the activity log. `details` holds names, because what they belong to may be deleted later."""
     ip_address, user_agent = _client_info(request) if request else (None, None)
     if org_id:
         db.add(
@@ -174,12 +200,14 @@ def _audit(
                 user_agent=user_agent,
                 status=status,
                 error_message=error_message,
+                new_values=details,
             )
         )
 
 
 def _set_auth_cookies(response: Response, refresh_token: str, csrf_token: str, remember_me: bool = False) -> None:
-    refresh_days = REMEMBER_ME_REFRESH_DAYS if remember_me else REFRESH_TOKEN_EXPIRE_DAYS
+    # Without "Keep me signed in", the cookies end when the browser closes.
+    max_age = 60 * 60 * 24 * REMEMBER_ME_REFRESH_DAYS if remember_me else None
     response.set_cookie(
         REFRESH_TOKEN_COOKIE,
         refresh_token,
@@ -187,7 +215,7 @@ def _set_auth_cookies(response: Response, refresh_token: str, csrf_token: str, r
         secure=SECURE_COOKIES,
         samesite=COOKIE_SAMESITE,
         path="/auth",
-        max_age=60 * 60 * 24 * refresh_days,
+        max_age=max_age,
     )
     response.set_cookie(
         CSRF_COOKIE,
@@ -196,8 +224,16 @@ def _set_auth_cookies(response: Response, refresh_token: str, csrf_token: str, r
         secure=SECURE_COOKIES,
         samesite=COOKIE_SAMESITE,
         path="/",
-        max_age=60 * 60 * 24 * refresh_days,
+        max_age=max_age,
     )
+
+
+def _refresh_token_for_body(request: Request, refresh_token: str) -> Optional[str]:
+    """
+    The website keeps its refresh token in a cookie that scripts cannot read, and says so with this
+    header. Repeating the token in the answer would hand it to scripts after all.
+    """
+    return None if request.headers.get("X-Session-Cookie") else refresh_token
 
 
 def _clear_auth_cookies(response: Response) -> None:
@@ -214,12 +250,13 @@ def _token_response(
     csrf_token: str,
     session_id: str,
     remember_me: bool,
+    request: Request,
     response: Response,
 ) -> TokenResponse:
     _set_auth_cookies(response, refresh_token, csrf_token, remember_me=remember_me)
     return TokenResponse(
         access_token=access_token,
-        refresh_token=refresh_token,
+        refresh_token=_refresh_token_for_body(request, refresh_token),
         user_id=str(user.id),
         email=user.email,
         full_name=user.full_name,
@@ -249,6 +286,73 @@ def _issue_session_tokens(
         user_agent=user_agent,
     )
     return session, access_token, refresh_token, csrf_token
+
+
+def _reject_if_locked(user: User) -> None:
+    if user.locked_until and user.locked_until > datetime.utcnow():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is locked due to too many failed login attempts. Please try again later.")
+    if user.locked_until:  # the lock has expired, so start counting again
+        user.failed_login_attempts = 0
+        user.locked_until = None
+
+
+def _record_failed_attempt(db: Session, user: User, request: Request, reason: str) -> None:
+    user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+    if user.failed_login_attempts >= MAX_FAILED_LOGIN_ATTEMPTS:
+        user.locked_until = datetime.utcnow() + timedelta(minutes=LOCKOUT_MINUTES)
+    _audit(db, action="auth.login_failed", resource_type="user", org_id=user.org_id, user_id=user.id, request=request, status="failure", error_message=reason)
+    db.commit()
+
+
+def check_password(db: Session, user: User, password: str, request: Request, error: str = "Invalid email or password") -> None:
+    """Check the password of someone signing in. Too many wrong ones lock the account."""
+    _reject_if_locked(user)
+    if not AuthService.verify_password(password, user.hashed_password):
+        _record_failed_attempt(db, user, request, "Invalid password")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=error)
+
+
+def check_two_factor(db: Session, user: User, code: str, request: Request, background_tasks: BackgroundTasks) -> None:
+    """
+    Check the code of someone signing in. The caller holds the lock on the user's row.
+    Wrong codes count together with wrong passwords, and a right password alone does not reset
+    the count. Otherwise someone who knows the password could keep guessing codes.
+    """
+    _reject_if_locked(user)
+    used = two_factor_service.check_code(db, user, code)
+    if not used:
+        _record_failed_attempt(db, user, request, "Invalid two-factor code")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="That code is not right. Codes change every 30 seconds and work once.")
+    if used == "recovery":
+        left = two_factor_service.recovery_codes_left(db, user)
+        _audit(db, action="auth.recovery_code_used", resource_type="user", org_id=user.org_id, user_id=user.id, request=request)
+        background_tasks.add_task(send_security_notice, user.email, "A recovery code was used", f"Someone signed in to your account with a recovery code. You have {left} left.")
+
+
+def _complete_login(db: Session, user: User, org: Organization, remember_me: bool, request: Request, response: Response) -> TokenResponse:
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    user.last_login_at = datetime.utcnow()
+    session, access_token, refresh_token, csrf_token = _issue_session_tokens(db, user, remember_me, request)
+    _audit(db, action="auth.login", resource_type="user", org_id=org.id, user_id=user.id, request=request)
+    db.commit()
+    return _token_response(
+        user=user,
+        org=org,
+        access_token=access_token,
+        refresh_token=refresh_token,
+        csrf_token=csrf_token,
+        session_id=session.session_id,
+        remember_me=remember_me,
+        request=request,
+        response=response,
+    )
+
+
+def _issued_before_password_change(payload: dict, user: User) -> bool:
+    if not user.password_changed_at or not payload.get("iat"):
+        return False
+    return datetime.utcfromtimestamp(payload["iat"]) + timedelta(seconds=1) < user.password_changed_at
 
 
 def _decode_access_token(token: str, db: Session) -> User:
@@ -282,12 +386,14 @@ def _decode_access_token(token: str, db: Session) -> User:
     if session.user_id != user.id:
         raise credentials_exception
 
-    if user.password_changed_at and payload.get("iat"):
-        issued_at = datetime.utcfromtimestamp(payload["iat"])
-        if issued_at + timedelta(seconds=1) < user.password_changed_at:
-            raise credentials_exception
+    if _issued_before_password_change(payload, user):
+        raise credentials_exception
 
     return user
+
+
+def requires_two_factor(org: Optional[Organization]) -> bool:
+    return bool(org and (org.settings or {}).get("require_two_factor"))
 
 
 def _require_org(user: User) -> User:
@@ -297,11 +403,23 @@ def _require_org(user: User) -> User:
     return user
 
 
-def get_current_user(
+def get_account_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ) -> User:
+    """Whoever is signed in. Only for endpoints about the person's own account."""
     return _require_org(_decode_access_token(token, db))
+
+
+def _require_two_factor_setup(user: User) -> User:
+    if requires_two_factor(user.org) and not user.two_factor_enabled:
+        raise HTTPException(status_code=403, detail="Your organization requires two-factor sign-in. Turn it on to continue.")
+    return user
+
+
+def get_current_user(current_user: User = Depends(get_account_user)) -> User:
+    """Whoever is signed in, once they meet the sign-in rules of their organization."""
+    return _require_two_factor_setup(current_user)
 
 
 def get_scan_submitter(
@@ -321,11 +439,11 @@ def get_scan_submitter(
         ):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="This scanner token is no longer valid. Get a new one from the Quick Scan page.",
+                detail="This scanner token is no longer valid. Create a new one on the Scan a device page.",
                 headers={"WWW-Authenticate": "Bearer"},
             )
     else:
-        user = _require_org(_decode_access_token(token, db))
+        user = _require_two_factor_setup(_require_org(_decode_access_token(token, db)))
 
     if _normalize_role(user.role) == "read_only":
         raise HTTPException(status_code=403, detail="Your role is read-only and cannot upload scans")
@@ -395,11 +513,12 @@ def register(
         csrf_token=csrf_token,
         session_id=session.session_id,
         remember_me=body.remember_me,
+        request=request,
         response=response,
     )
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post("/login", response_model=Union[TokenResponse, TwoFactorChallenge])
 def login(
     request: Request,
     response: Response,
@@ -416,20 +535,7 @@ def login(
         AuthService.burn_password_check(password)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
-    if user.locked_until and user.locked_until > datetime.utcnow():
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is locked due to too many failed login attempts. Please try again later.")
-
-    if user.locked_until:  # the lock has expired, so start counting again
-        user.failed_login_attempts = 0
-        user.locked_until = None
-
-    if not AuthService.verify_password(password, user.hashed_password):
-        user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
-        if user.failed_login_attempts >= int(os.getenv("MAX_FAILED_LOGIN_ATTEMPTS", "5")):
-            user.locked_until = datetime.utcnow() + timedelta(minutes=int(os.getenv("LOCKOUT_MINUTES", "15")))
-        _audit(db, action="auth.login_failed", resource_type="user", org_id=user.org_id, user_id=user.id, request=request, status="failure", error_message="Invalid password")
-        db.commit()
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+    check_password(db, user, password, request)
 
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is disabled")
@@ -441,24 +547,37 @@ def login(
     if not org:
         raise HTTPException(status_code=500, detail="Organization not found")
 
-    user.failed_login_attempts = 0
-    user.locked_until = None
-    user.last_login_at = datetime.utcnow()
+    if user.two_factor_enabled:
+        db.commit()
+        return TwoFactorChallenge(challenge=AuthService.create_two_factor_challenge(user, remember_me))
+    return _complete_login(db, user, org, remember_me, request, response)
 
-    session, access_token, refresh_token, csrf_token = _issue_session_tokens(db, user, remember_me, request)
-    _audit(db, action="auth.login", resource_type="user", org_id=org.id, user_id=user.id, request=request)
-    db.commit()
 
-    return _token_response(
-        user=user,
-        org=org,
-        access_token=access_token,
-        refresh_token=refresh_token,
-        csrf_token=csrf_token,
-        session_id=session.session_id,
-        remember_me=remember_me,
-        response=response,
-    )
+@router.post("/login/two-factor", response_model=TokenResponse)
+def login_two_factor(
+    body: TwoFactorLoginRequest,
+    request: Request,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Second step of signing in, for accounts with two-factor."""
+    enforce_rate_limit(request, "login-ip", limit=100)
+    expired = HTTPException(status_code=410, detail="That took too long. Enter your password again.")
+
+    payload = AuthService.decode_token(body.challenge)
+    if not payload or payload.get("type") != "two_factor" or AuthService.is_token_blacklisted(db, payload.get("jti")):
+        raise expired
+    user = AuthService.lock_user(db, payload["sub"])
+    if not user or not user.two_factor_enabled or _issued_before_password_change(payload, user):
+        raise expired
+    org = db.query(Organization).filter(Organization.id == user.org_id).first()
+    if not user.is_active or not org:
+        raise HTTPException(status_code=403, detail="Account is disabled")
+
+    check_two_factor(db, user, body.code, request, background_tasks)
+    AuthService.blacklist_token(db, payload["jti"], "two_factor", datetime.utcfromtimestamp(payload["exp"]), "used")
+    return _complete_login(db, user, org, bool(payload.get("remember_me")), request, response)
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -488,13 +607,16 @@ def refresh_access_token(
     if not refresh_jti or not session_id or not user_id:
         raise credentials_exception
 
-    if AuthService.is_token_blacklisted(db, refresh_jti):
-        raise credentials_exception
-
-    session = db.query(AuthSession).filter(AuthSession.session_id == session_id).first()
+    # Locked, so that two requests with the same token are handled one after the other
+    session = db.query(AuthSession).filter(AuthSession.session_id == session_id).with_for_update().first()
     if not session or session.revoked_at or session.expires_at < datetime.utcnow():
         raise credentials_exception
-    if session.refresh_jti != refresh_jti:
+    state = AuthService.refresh_token_state(db, session, refresh_jti)
+    if state == "reused":
+        AuthService.revoke_session(db, session, reason="refresh_token_reused")
+        _audit(db, action="auth.session_revoked", resource_type="session", org_id=session.org_id, user_id=session.user_id, resource_id=session.session_id, status="failure", error_message="An old refresh token was used again", request=request)
+        db.commit()
+    if state not in ("current", "just_replaced"):
         raise credentials_exception
 
     user = db.query(User).filter(User.id == user_id).first()
@@ -505,16 +627,15 @@ def refresh_access_token(
     if not org:
         raise HTTPException(status_code=500, detail="Organization not found")
 
-    old_refresh_jti = session.refresh_jti
-    access_token, new_refresh_token, csrf_token = AuthService.rotate_refresh_session(db, session)
-    AuthService.blacklist_token(db, old_refresh_jti, "refresh", session.expires_at, "rotated")
-    _audit(db, action="auth.refresh", resource_type="session", org_id=org.id, user_id=user.id, resource_id=session.session_id, request=request)
+    access_token, new_refresh_token, csrf_token = AuthService.rotate_refresh_session(db, session, keep_refresh_token=state == "just_replaced")
+    if state == "current":
+        AuthService.blacklist_token(db, refresh_jti, "refresh", session.expires_at, "rotated")
     db.commit()
     _set_auth_cookies(response, new_refresh_token, csrf_token, remember_me=session.remember_me)
 
     return TokenResponse(
         access_token=access_token,
-        refresh_token=new_refresh_token,
+        refresh_token=_refresh_token_for_body(request, new_refresh_token),
         user_id=str(user.id),
         email=user.email,
         full_name=user.full_name,
@@ -560,8 +681,9 @@ def create_scanner_token(
 def change_password(
     body: ChangePasswordRequest,
     request: Request,
+    response: Response,
     token: str = Depends(oauth2_scheme),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
     db: Session = Depends(get_db),
 ):
     """Change the password, keep this session, and sign out every other one."""
@@ -585,12 +707,114 @@ def change_password(
     # Tokens issued before the change stop working, so this session needs fresh ones.
     access_token, refresh_token, csrf_token = AuthService.rotate_refresh_session(db, session)
     db.commit()
+    _set_auth_cookies(response, refresh_token, csrf_token, remember_me=session.remember_me)
     return {
         "message": "Password changed. Other devices have been signed out.",
         "access_token": access_token,
-        "refresh_token": refresh_token,
+        "refresh_token": _refresh_token_for_body(request, refresh_token),
         "csrf_token": csrf_token,
     }
+
+
+# ── Two-factor ───────────────────────────────────────────
+def _confirm_password(request: Request, user: User, password: str) -> None:
+    """Ask for the password again, so that an unlocked computer is not enough to change sign-in."""
+    enforce_rate_limit(request, "two-factor", limit=10, subject=str(user.id))
+    if not AuthService.verify_password(password, user.hashed_password):
+        raise HTTPException(status_code=400, detail="Password is incorrect")
+
+
+def _confirm_password_and_code(request: Request, db: Session, user: User, body: TwoFactorConfirmRequest) -> User:
+    _confirm_password(request, user, body.password)
+    user = AuthService.lock_user(db, user.id)
+    if not user.two_factor_enabled:
+        raise HTTPException(status_code=400, detail="Two-factor sign-in is off")
+    if not two_factor_service.check_code(db, user, body.code):
+        raise HTTPException(status_code=400, detail="That code is not right. Codes change every 30 seconds and work once.")
+    return user
+
+
+@router.get("/two-factor")
+def two_factor_status(current_user: User = Depends(get_account_user), db: Session = Depends(get_db)):
+    return {
+        "enabled": current_user.two_factor_enabled,
+        "enabled_at": current_user.totp_enabled_at.isoformat() if current_user.totp_enabled_at else None,
+        "recovery_codes_left": two_factor_service.recovery_codes_left(db, current_user),
+        "required": requires_two_factor(current_user.org),
+    }
+
+
+@router.post("/two-factor/setup")
+def set_up_two_factor(
+    body: TwoFactorPasswordRequest,
+    request: Request,
+    current_user: User = Depends(get_account_user),
+    db: Session = Depends(get_db),
+):
+    """Return a key for the authenticator app. Nothing changes until /two-factor/enable."""
+    _confirm_password(request, current_user, body.password)
+    user = AuthService.lock_user(db, current_user.id)
+    if user.two_factor_enabled:
+        raise HTTPException(status_code=400, detail="Two-factor sign-in is already on")
+    setup = two_factor_service.begin_setup(user)
+    db.commit()
+    return setup
+
+
+@router.post("/two-factor/enable")
+def enable_two_factor(
+    body: TwoFactorCodeRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    token: str = Depends(oauth2_scheme),
+    current_user: User = Depends(get_account_user),
+    db: Session = Depends(get_db),
+):
+    """Switch two-factor on and sign out other devices, which were signed in without it."""
+    enforce_rate_limit(request, "two-factor", limit=10, subject=str(current_user.id))
+    user = AuthService.lock_user(db, current_user.id)
+    if user.two_factor_enabled:
+        raise HTTPException(status_code=400, detail="Two-factor sign-in is already on")
+    codes = two_factor_service.enable(db, user, body.code)
+    if not codes:
+        raise HTTPException(status_code=400, detail="That code is not right. Check that the time on your phone is set automatically.")
+    AuthService.revoke_user_sessions(db, user.id, "two_factor_enabled", keep_session_id=AuthService.decode_token(token)["sid"])
+    _audit(db, action="auth.two_factor_enabled", resource_type="user", org_id=user.org_id, user_id=user.id, request=request)
+    db.commit()
+    background_tasks.add_task(send_security_notice, user.email, "Two-factor sign-in is on", "Signing in to your account now needs a code from your authenticator app.")
+    return {"recovery_codes": codes}
+
+
+@router.post("/two-factor/recovery-codes")
+def replace_recovery_codes(
+    body: TwoFactorConfirmRequest,
+    request: Request,
+    current_user: User = Depends(get_account_user),
+    db: Session = Depends(get_db),
+):
+    user = _confirm_password_and_code(request, db, current_user, body)
+    codes = two_factor_service.replace_recovery_codes(db, user)
+    _audit(db, action="auth.recovery_codes_replaced", resource_type="user", org_id=user.org_id, user_id=user.id, request=request)
+    db.commit()
+    return {"recovery_codes": codes}
+
+
+@router.post("/two-factor/disable")
+def disable_two_factor(
+    body: TwoFactorConfirmRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_account_user),
+    db: Session = Depends(get_db),
+):
+    if requires_two_factor(current_user.org):
+        raise HTTPException(status_code=403, detail="Your organization requires two-factor sign-in, so it cannot be turned off")
+    user = _confirm_password_and_code(request, db, current_user, body)
+    two_factor_service.disable(db, user)
+    _audit(db, action="auth.two_factor_disabled", resource_type="user", org_id=user.org_id, user_id=user.id, request=request)
+    db.commit()
+    background_tasks.add_task(send_security_notice, user.email, "Two-factor sign-in is off", "Your account now opens with only your password.")
+    return {"message": "Two-factor sign-in is off"}
 
 
 @router.post("/logout")
@@ -629,7 +853,7 @@ def logout(
 
 @router.get("/me")
 def get_profile(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
     db: Session = Depends(get_db),
 ):
     org = db.query(Organization).filter(Organization.id == current_user.org_id).first()
@@ -648,6 +872,8 @@ def get_profile(
         "is_active": current_user.is_active,
         "created_at": current_user.created_at.isoformat() if current_user.created_at else None,
         "last_login_at": current_user.last_login_at.isoformat() if current_user.last_login_at else None,
+        # The website then offers nothing but the setup, because every other request is refused
+        "must_set_up_two_factor": requires_two_factor(org) and not current_user.two_factor_enabled,
     }
 
 
@@ -665,7 +891,7 @@ def require_role(*roles: str):
 @router.get("/sessions", response_model=list[SessionOut])
 def list_sessions(
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
     db: Session = Depends(get_db),
 ):
     sessions = (
@@ -705,7 +931,7 @@ def list_sessions(
 @router.post("/sessions/{session_id}/revoke")
 def revoke_session(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
     db: Session = Depends(get_db),
 ):
     session = db.query(AuthSession).filter(AuthSession.session_id == session_id, AuthSession.user_id == current_user.id).first()
@@ -718,7 +944,7 @@ def revoke_session(
 
 @router.post("/logout-all")
 def logout_all(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
     db: Session = Depends(get_db),
 ):
     AuthService.revoke_user_sessions(db, current_user.id, "logout_all")
@@ -779,8 +1005,9 @@ def confirm_password_reset(
 
     user.hashed_password = AuthService.hash_password(body.password)
     user.password_changed_at = datetime.utcnow()
-    user.failed_login_attempts = 0
-    user.locked_until = None
+    if not user.two_factor_enabled:  # else someone who can read the emails could keep guessing codes
+        user.failed_login_attempts = 0
+        user.locked_until = None
     reset_record.used_at = datetime.utcnow()
 
     AuthService.revoke_user_sessions(db, user.id, "password_reset")
@@ -794,7 +1021,7 @@ def confirm_password_reset(
 def request_email_verification(
     request: Request,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
     db: Session = Depends(get_db),
 ):
     if current_user.email_verified:

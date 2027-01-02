@@ -1,82 +1,92 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
-import {
-  ClipboardCheck, CreditCard, FileText, LayoutDashboard, ListChecks, LogOut, Menu, Monitor, Moon, ScanLine, Settings,
-  ShieldAlert, Sun, SunMoon, X,
-} from 'lucide-react'
+import { ChevronDown, Menu, X } from 'lucide-react'
 import Brand from './Brand'
 import CommandPalette from './CommandPalette'
-import { Skeleton } from './ui'
+import { Notice, Segments, Skeleton } from './ui'
+import { useAction } from '../hooks/useAction'
 import { useSession } from '../hooks/useSession'
 import { roleLabel } from '../lib/format'
 import { setTheme, themeChoice } from '../lib/theme'
 
 const PAGES = [
-  { to: '/dashboard', label: 'Overview', icon: LayoutDashboard },
-  { to: '/findings', label: 'Findings', icon: ShieldAlert },
-  { to: '/devices', label: 'Devices', icon: Monitor },
-  { to: '/scans', label: 'Scans', icon: ListChecks },
-  { to: '/compliance', label: 'Compliance', icon: ClipboardCheck },
-  { to: '/reports', label: 'Reports', icon: FileText },
+  { to: '/dashboard', label: 'Overview' },
+  { to: '/findings', label: 'Findings' },
+  { to: '/devices', label: 'Devices' },
+  { to: '/scans', label: 'Scans' },
+  { to: '/compliance', label: 'Compliance' },
+  { to: '/reports', label: 'Reports' },
 ]
-const ACCOUNT_PAGES = [
-  { to: '/settings', label: 'Settings', icon: Settings },
-  { to: '/billing', label: 'Plan and billing', icon: CreditCard },
-]
-const SCAN_PAGE = { to: '/quick-scan', label: 'Scan a device', icon: ScanLine }
+const SCAN_PAGE = { to: '/quick-scan', label: 'Scan a device' }
 
-function NavItem({ to, label, icon: Icon }) {
-  return (
-    <NavLink to={to} className={({ isActive }) =>
-      `flex min-h-10 items-center gap-3 rounded-md px-3 text-[15px] transition-colors ${
-        isActive ? 'bg-rail-active font-semibold text-rail-ink' : 'text-rail-soft hover:bg-rail-active/60 hover:text-rail-ink'}`}>
-      <Icon size={18} aria-hidden />{label}
-    </NavLink>
-  )
+function accountPages(canManage) {
+  return [
+    { to: '/settings', label: 'Settings' },
+    ...(canManage ? [{ to: '/activity', label: 'Activity log' }] : []),
+    { to: '/billing', label: 'Plan and billing' },
+  ]
 }
 
-const THEMES = { system: ['dark', 'System theme', SunMoon], dark: ['light', 'Dark theme', Moon], light: ['system', 'Light theme', Sun] }
-
-function ThemeButton() {
-  const [choice, setChoice] = useState(themeChoice)
-  const [next, label, Icon] = THEMES[choice]
+/** Who is signed in, the pages about the account, the theme and sign-out. */
+function Account() {
+  const { user, signOut, canManage } = useSession()
+  const [theme, choose] = useState(themeChoice)
+  const leave = useAction(signOut)
   return (
-    <button onClick={() => { setTheme(next); setChoice(next) }} title={`${label}. Switch to ${next}.`} aria-label={`${label}. Switch to ${next}.`}
-      className="rounded-md p-2.5 text-rail-soft hover:bg-rail-active hover:text-rail-ink">
-      <Icon size={18} />
-    </button>
-  )
-}
-
-function Navigation() {
-  const { user, signOut, canScan } = useSession()
-  return (
-    <div className="flex h-full flex-col gap-6 overflow-y-auto bg-rail p-4 text-rail-ink">
-      <div className="flex min-h-10 items-center px-1"><Link to="/dashboard" className="rounded"><Brand /></Link></div>
-      {canScan && (
-        <Link to={SCAN_PAGE.to} className="btn bg-rail-ink text-rail hover:bg-rail-ink/90">
-          <ScanLine size={18} aria-hidden />{SCAN_PAGE.label}
-        </Link>
-      )}
-      <nav aria-label="Main" className="space-y-1">{PAGES.map(page => <NavItem key={page.to} {...page} />)}</nav>
-      <div className="mt-auto space-y-4">
-        <nav aria-label="Account" className="space-y-1">{ACCOUNT_PAGES.map(page => <NavItem key={page.to} {...page} />)}</nav>
-        <div className="flex items-center gap-1 border-t border-rail-active pt-4">
-          <div className="min-w-0 flex-1 px-1 text-sm leading-snug">
-            <div className="truncate font-medium" title={user.email}>{user.full_name || user.email}</div>
-            <div className="truncate text-rail-soft">{roleLabel(user.role)}, {user.org_name}</div>
-          </div>
-          <ThemeButton />
-          <button onClick={signOut} title="Sign out" aria-label="Sign out" className="rounded-md p-2.5 text-rail-soft hover:bg-rail-active hover:text-rail-ink">
-            <LogOut size={18} />
-          </button>
-        </div>
+    <>
+      <div className="px-3 pb-3 text-sm">
+        <div className="truncate font-medium">{user.full_name || user.email}</div>
+        <div className="truncate text-soft">{roleLabel(user.role)}, {user.org_name}</div>
       </div>
+      <nav aria-label="Account" className="border-t border-line py-2">
+        {accountPages(canManage).map(({ to, label }) => (
+          <NavLink key={to} to={to} className={({ isActive }) => `block rounded px-3 py-2 text-sm hover:bg-line/50 ${isActive ? 'font-semibold' : ''}`}>{label}</NavLink>
+        ))}
+      </nav>
+      <div className="border-t border-line px-3 py-3">
+        <Segments label="Theme" className="w-full" options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} value={theme}
+          onChange={next => { setTheme(next); choose(next) }} />
+      </div>
+      <div className="border-t border-line pt-2">
+        <Notice kind="error" className="mb-2">{leave.error && `You are still signed in. ${leave.error}`}</Notice>
+        <button onClick={leave.run} disabled={leave.busy} className="block w-full rounded px-3 py-2 text-left text-sm hover:bg-line/50">Sign out</button>
+      </div>
+    </>
+  )
+}
+
+function AccountMenu() {
+  const { user } = useSession()
+  const { pathname } = useLocation()
+  const [open, setOpen] = useState(false)
+  const box = useRef(null)
+  const button = useRef(null)
+
+  useEffect(() => setOpen(false), [pathname])
+  useEffect(() => {
+    if (!open) return undefined
+    const onPointer = event => { if (!box.current.contains(event.target)) setOpen(false) }
+    const onKey = event => { if (event.key === 'Escape') { setOpen(false); button.current.focus() } }
+    document.addEventListener('pointerdown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('pointerdown', onPointer); document.removeEventListener('keydown', onKey) }
+  }, [open])
+
+  return (
+    <div ref={box} className="relative" onBlur={event => { if (event.relatedTarget && !box.current.contains(event.relatedTarget)) setOpen(false) }}>
+      <button ref={button} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls="account-menu"
+        className="flex min-h-9 max-w-48 items-center gap-1.5 rounded-md px-2 text-sm font-medium hover:bg-sunken">
+        <span className="truncate">{user.full_name || user.email}</span><ChevronDown size={16} className="shrink-0 text-soft" aria-hidden />
+      </button>
+      {open && <div id="account-menu" className="absolute right-0 top-full z-30 mt-2 w-64 rounded-lg border border-line bg-panel p-2 pt-3 shadow-lg shadow-black/10"><Account /></div>}
     </div>
   )
 }
 
+const tab = ({ isActive }) => `flex h-full items-center border-b-2 pt-0.5 text-[15px] font-medium transition-colors ${isActive ? 'border-ink text-ink' : 'border-transparent text-soft hover:text-ink'}`
+
 export default function Layout() {
+  const { canScan, canManage } = useSession()
   const drawer = useRef(null)
   const main = useRef(null)
   const { pathname } = useLocation()
@@ -91,25 +101,38 @@ export default function Layout() {
   }, [pathname])
 
   return (
-    <div className="lg:pl-60">
+    <>
       <a href="#main" className="sr-only z-50 rounded bg-panel px-4 py-2 font-medium focus:not-sr-only focus:fixed focus:left-4 focus:top-4">Skip to content</a>
 
-      <aside className="fixed inset-y-0 left-0 hidden w-60 lg:block"><Navigation /></aside>
+      <header className="sticky top-0 z-20 border-b border-line bg-page">
+        <div className="mx-auto flex h-14 max-w-[78rem] items-center gap-8 px-4 sm:px-6 lg:px-8">
+          <Link to="/dashboard" className="flex rounded"><Brand /></Link>
+          <nav aria-label="Main" className="hidden h-full gap-6 lg:flex">{PAGES.map(({ to, label }) => <NavLink key={to} to={to} className={tab}>{label}</NavLink>)}</nav>
+          <div className="ml-auto flex items-center gap-3">
+            {canScan && <Link to={SCAN_PAGE.to} className="btn btn-primary hidden min-h-9 py-1.5 sm:inline-flex">{SCAN_PAGE.label}</Link>}
+            <div className="hidden lg:block"><AccountMenu /></div>
+            <button onClick={() => drawer.current.showModal()} aria-label="Open menu" className="-mr-2 rounded-md p-2.5 lg:hidden"><Menu size={22} /></button>
+          </div>
+        </div>
+      </header>
 
-      <div className="sticky top-0 z-20 flex h-14 items-center justify-between bg-rail px-4 text-rail-ink lg:hidden">
-        <Link to="/dashboard" className="rounded"><Brand /></Link>
-        <button onClick={() => drawer.current.showModal()} aria-label="Open menu" className="-mr-2 rounded-md p-2.5"><Menu size={22} /></button>
-      </div>
       <dialog ref={drawer} aria-label="Menu" onClick={event => { if (event.target === drawer.current) drawer.current.close() }}
-        className="m-0 h-dvh max-h-none w-72 max-w-[85vw] bg-rail p-0 lg:hidden">
-        <button onClick={() => drawer.current.close()} aria-label="Close menu" className="absolute right-3 top-3.5 z-10 rounded-md p-2.5 text-rail-ink"><X size={20} /></button>
-        <Navigation />
+        className="m-0 ml-auto h-dvh max-h-none w-80 max-w-[88vw] bg-page p-0 lg:hidden">
+        <div className="flex min-h-full flex-col p-3">
+          <div className="mb-3 flex h-10 items-center justify-between pl-3"><Brand /><button onClick={() => drawer.current.close()} aria-label="Close menu" className="rounded-md p-2.5"><X size={20} /></button></div>
+          <nav aria-label="Main" className="mb-6">
+            {[...PAGES, ...(canScan ? [SCAN_PAGE] : [])].map(({ to, label }) => (
+              <NavLink key={to} to={to} className={({ isActive }) => `block rounded px-3 py-2.5 ${isActive ? 'bg-sunken font-semibold' : 'text-soft'}`}>{label}</NavLink>
+            ))}
+          </nav>
+          <div className="mt-auto"><Account /></div>
+        </div>
       </dialog>
 
-      <main id="main" ref={main} tabIndex={-1} className="mx-auto max-w-6xl px-4 py-6 outline-none sm:px-6 lg:px-8 lg:py-8">
+      <main id="main" ref={main} tabIndex={-1} className="mx-auto max-w-[78rem] px-4 pb-20 pt-8 outline-none sm:px-6 lg:px-8 lg:pt-10">
         <Suspense fallback={<Skeleton />}><Outlet /></Suspense>
       </main>
-      <CommandPalette pages={[...PAGES, SCAN_PAGE, ...ACCOUNT_PAGES]} />
-    </div>
+      <CommandPalette pages={[...PAGES, ...(canScan ? [SCAN_PAGE] : []), ...accountPages(canManage)]} />
+    </>
   )
 }

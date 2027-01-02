@@ -103,6 +103,15 @@ class User(Base):
     last_login_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
+    # Two-factor sign-in. A key without a date is a setup that was never finished.
+    totp_secret     = Column(String(255), nullable=True)  # encrypted, see two_factor_service.py
+    totp_enabled_at = Column(DateTime, nullable=True)
+    totp_last_step  = Column(Integer, nullable=True)  # time step of the last accepted code
+
+    @property
+    def two_factor_enabled(self) -> bool:
+        return self.totp_enabled_at is not None
+
     # Relationships
     org         = relationship("Organization", foreign_keys=[org_id])
     memberships = relationship(
@@ -193,6 +202,17 @@ class PasswordResetToken(Base):
     user_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False, index=True)
     token_hash = Column(String(128), unique=True, nullable=False, index=True)
     expires_at = Column(DateTime, nullable=False, index=True)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class RecoveryCode(Base):
+    """Signs someone in once when they do not have their authenticator app."""
+    __tablename__ = "recovery_codes"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False, index=True)
+    code_hash = Column(String(64), nullable=False)
     used_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 

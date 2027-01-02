@@ -1,40 +1,69 @@
 import { useEffect, useId, useRef } from 'react'
-import { AlertTriangle, CheckCircle2, CircleSlash, Info, Loader2, X, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Info, Loader2, X, XCircle } from 'lucide-react'
 import { errorMessage } from '../api'
-import { SEVERITIES } from '../lib/format'
+import Mark from './Mark'
 
 const cx = (...names) => names.filter(Boolean).join(' ')
 
-export function PageHeader({ title, children, actions }) {
+export function PageHeader({ title, heading = title, children, actions }) {
   useEffect(() => { document.title = `${title} | CIS Audit` }, [title])
   return (
-    <header className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+    <header className="mb-8 flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
       <div>
-        <h1>{title}</h1>
-        {children && <p className="mt-1 max-w-prose text-soft">{children}</p>}
+        <h1>{heading}</h1>
+        {children && <div className="mt-2 max-w-prose text-soft">{children}</div>}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </header>
   )
 }
 
-export function Panel({ title, aside, children, className, flush }) {
+/** A titled part of a page. */
+export function Section({ title, aside, children, className }) {
   return (
-    <section className={cx('panel', className)}>
-      {title && (
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b border-line px-5 py-3.5">
-          <h2 className="text-base">{title}</h2>
-          {aside && <div className="text-sm text-soft">{aside}</div>}
-        </div>
-      )}
-      <div className={flush ? 'overflow-x-auto' : 'p-5'}>{children}</div>
+    <section className={className}>
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h2>{title}</h2>
+        {aside && <div className="text-sm text-soft">{aside}</div>}
+      </div>
+      {children}
     </section>
   )
 }
 
+/** One subject of a settings page: what it is on the left, its controls on the right. */
+export function SettingsGroup({ title, about, children }) {
+  return (
+    <section className="grid gap-x-12 gap-y-4 border-t border-line py-8 lg:grid-cols-[17rem_minmax(0,1fr)]">
+      <div>
+        <h2>{title}</h2>
+        {about && <p className="mt-1 max-w-prose text-sm text-soft">{about}</p>}
+      </div>
+      <div className="min-w-0 space-y-4">{children}</div>
+    </section>
+  )
+}
+
+/** A few choices that exclude each other. `options` is [[value, label]]. */
+export function Segments({ label, options, value, onChange, className }) {
+  return (
+    <div role="group" aria-label={label} className={cx('flex w-fit rounded-md bg-line/60 p-0.5', className)}>
+      {options.map(([key, text]) => (
+        <button key={key} type="button" onClick={() => onChange(key)} aria-pressed={key === value}
+          className={cx('min-h-8 flex-1 whitespace-nowrap rounded px-3 text-sm font-medium transition-colors', key === value ? 'bg-panel text-ink shadow-sm' : 'text-soft hover:text-ink')}>
+          {text}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+// Written out, because Tailwind leaves out classes whose full name it cannot find
+const BUTTONS = { primary: 'btn-primary', quiet: 'btn-quiet', danger: 'btn-danger' }
+
 export function Button({ variant = 'primary', busy, children, className, type = 'button', ...props }) {
   return (
-    <button type={type} className={cx('btn', `btn-${variant}`, className)} aria-busy={busy || undefined}
+    <button type={type} className={cx('btn', BUTTONS[variant], className)} aria-busy={busy || undefined}
       {...props} disabled={busy || props.disabled}>
       {busy && <Loader2 size={16} className="animate-spin" aria-hidden />}
       {children}
@@ -76,8 +105,8 @@ export function Load({ from, skeleton = <Skeleton />, children }) {
 
 export function Skeleton({ rows = 5 }) {
   return (
-    <div className="panel space-y-4 p-5" role="status" aria-label="Loading">
-      <div className="skeleton h-6 w-1/3" />
+    <div className="space-y-5 pt-1" role="status" aria-label="Loading">
+      <div className="skeleton h-8 w-1/3" />
       {Array.from({ length: rows }, (_, i) => <div key={i} className="skeleton h-4" style={{ width: `${92 - i * 9}%` }} />)}
     </div>
   )
@@ -85,10 +114,10 @@ export function Skeleton({ rows = 5 }) {
 
 export function Empty({ title, children, action }) {
   return (
-    <div className="px-5 py-12 text-center">
+    <div className="rounded-lg bg-sunken px-6 py-8">
       <h2>{title}</h2>
-      {children && <p className="mx-auto mt-1.5 max-w-md text-soft">{children}</p>}
-      {action && <div className="mt-5 flex justify-center">{action}</div>}
+      {children && <p className="mt-1 max-w-prose text-soft">{children}</p>}
+      {action && <div className="mt-5">{action}</div>}
     </div>
   )
 }
@@ -133,7 +162,7 @@ export function Dialog({ open, onClose, title, children, className = 'max-w-lg' 
   )
 }
 
-/** Ask before doing something that is hard to undo. `request` is null or {title, body, confirm, run}. */
+/** Ask before doing something that is hard to undo. `request` is null or {title, body, confirm, run, variant}. */
 export function ConfirmDialog({ request, onClose, busy, error }) {
   return (
     <Dialog open={Boolean(request)} onClose={onClose} title={request?.title} className="max-w-md">
@@ -141,7 +170,7 @@ export function ConfirmDialog({ request, onClose, busy, error }) {
       <Notice kind="error" className="mt-4">{error}</Notice>
       <div className="mt-6 flex justify-end gap-2">
         <Button variant="quiet" onClick={onClose}>Cancel</Button>
-        <Button variant="danger" busy={busy} onClick={request?.run}>{request?.confirm}</Button>
+        <Button variant={request?.variant || 'danger'} busy={busy} onClick={request?.run}>{request?.confirm}</Button>
       </div>
     </Dialog>
   )
@@ -149,68 +178,25 @@ export function ConfirmDialog({ request, onClose, busy, error }) {
 
 // ── Results ───────────────────────────────────────────────
 export const STATUS = {
-  PASS: { label: 'Passed', text: 'text-pass', mark: 'bg-pass-mark', Icon: CheckCircle2 },
-  FAIL: { label: 'Failed', text: 'text-fail', mark: 'bg-fail-mark', Icon: XCircle },
-  WARN: { label: 'Warning', text: 'text-warn', mark: 'bg-warn-mark', Icon: AlertTriangle },
-  SKIP: { label: 'Skipped', text: 'text-soft', mark: 'bg-skip-mark', Icon: CircleSlash },
+  PASS: { label: 'Passed', text: 'text-pass' },
+  FAIL: { label: 'Failed', text: 'text-fail' },
+  WARN: { label: 'Warning', text: 'text-warn' },
+  SKIP: { label: 'Skipped', text: 'text-soft' },
 }
 
-export function Status({ value }) {
-  const { label, text, Icon } = STATUS[value] || STATUS.SKIP
-  return (
-    <span className={cx('inline-flex items-center gap-1.5 whitespace-nowrap font-medium', text)}>
-      <Icon size={16} aria-hidden />{label}
-    </span>
-  )
+export function Status({ value, children }) {
+  const { label, text } = STATUS[value] || STATUS.SKIP
+  return <span className={cx('inline-flex items-center gap-2 whitespace-nowrap font-medium', text)}><Mark status={value} />{children || label}</span>
 }
 
-const SEVERITY_COLOR = { critical: 'bg-fail-mark', high: 'bg-fail-mark', medium: 'bg-warn-mark', low: 'bg-skip-mark' }
+const SEVERITY = { critical: 'font-semibold text-fail', high: 'font-normal text-fail', medium: 'font-normal text-ink', low: 'font-normal text-soft' }
 
-/** Severity as a level out of four, so it can be read without color. */
 export function Severity({ value }) {
   const key = value?.toLowerCase()
-  const level = 4 - SEVERITIES.indexOf(key)
-  return (
-    <span className="inline-flex items-center gap-2 whitespace-nowrap">
-      <span className="flex items-end gap-0.5" aria-hidden>
-        {[1, 2, 3, 4].map(step => (
-          <span key={step} className={cx('w-1 rounded-sm', step <= level && level < 5 ? SEVERITY_COLOR[key] : 'bg-line')} style={{ height: 4 + step * 2 }} />
-        ))}
-      </span>
-      <span className="capitalize">{key || 'Unknown'}</span>
-    </span>
-  )
+  return <span className={cx('whitespace-nowrap text-sm capitalize', SEVERITY[key])}>{key || 'Unknown'}</span>
 }
 
-/** Share of passed, failed, warning and skipped checks, with a legend that carries the numbers. */
-export function ResultBar({ counts }) {
-  const parts = ['PASS', 'WARN', 'FAIL', 'SKIP'].map(key => ({ key, n: counts[key] || 0, ...STATUS[key] })).filter(part => part.n)
-  return (
-    <div>
-      <div className="flex h-3 gap-0.5" aria-hidden>
-        {parts.map(part => <span key={part.key} title={`${part.label}: ${part.n}`} className={cx('min-w-1 rounded-sm', part.mark)} style={{ flexGrow: part.n, flexBasis: 0 }} />)}
-      </div>
-      <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm">
-        {parts.map(part => (
-          <li key={part.key} className="flex items-center gap-2">
-            <span className={cx('h-2.5 w-2.5 rounded-sm', part.mark)} aria-hidden />
-            <span className="text-soft">{part.label}</span><span className="num font-semibold">{part.n.toLocaleString()}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
-
-/** A percentage with a thin bar. The number always comes first. */
 export function Score({ value }) {
   if (value == null) return <span className="text-soft">Not scored</span>
-  return (
-    <span className="inline-flex items-center gap-3">
-      <span className="num w-11 text-right font-semibold">{Math.round(value)}%</span>
-      <span className="h-1.5 w-20 overflow-hidden rounded-full bg-line" aria-hidden>
-        <span className="block h-full rounded-full bg-accent" style={{ width: `${value}%` }} />
-      </span>
-    </span>
-  )
+  return <span className="num font-semibold">{Math.round(value)}%</span>
 }

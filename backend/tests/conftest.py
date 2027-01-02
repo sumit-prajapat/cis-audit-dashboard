@@ -8,6 +8,7 @@ os.environ["SECRET_KEY"] = "test-secret-key-for-testing-only-0123456789"
 os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL", "sqlite://")
 os.environ["ENFORCE_DEVICE_LIMITS"] = "true"
 os.environ["CLIENT_IP_HEADER"] = ""
+os.environ["COOKIE_SECURE"] = "true"
 for name in ("RESEND_API_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"):
     os.environ[name] = ""
 
@@ -51,8 +52,10 @@ def db_session():
 
 
 @pytest.fixture
-def client(db_session):
+def client(db_session, monkeypatch):
     """Test client that talks to the test database"""
+    # db_session has just created the newest tables. test_migrations.py covers the migrations.
+    monkeypatch.setattr("main.run_migrations", lambda: None)
     def override_get_db():
         db = TestingSessionLocal()
         try:

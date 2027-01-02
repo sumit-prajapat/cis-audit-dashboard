@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import { clearSession, get, hasSession, logout, saveTokens, setSessionEndHandler } from '../api'
+import { clearSession, forgetAccessToken, get, hasSession, logout, onSessionChangeElsewhere, setSessionHandlers, startSession } from '../api'
 
 const SessionContext = createContext(null)
 
@@ -12,7 +12,7 @@ export function SessionProvider({ children }) {
       const user = await get('/auth/me')
       setSession({ status: 'ready', user })
     } catch (error) {
-      // A failed refresh has already cleared the tokens. Anything else is a connection problem.
+      // A refused refresh has already ended the session. Anything else is a connection problem.
       setSession(current => (hasSession()
         ? { status: current.user ? 'ready' : 'unreachable', user: current.user, error }
         : { status: 'anonymous', user: null }))
@@ -20,16 +20,18 @@ export function SessionProvider({ children }) {
   }, [])
 
   useEffect(() => {
-    setSessionEndHandler(() => setSession({ status: 'anonymous', user: null, expired: true }))
+    setSessionHandlers({
+      // Someone who just opened the browser does not need to hear that yesterday's session is over
+      onEnd: () => setSession(current => ({ status: 'anonymous', user: null, expired: Boolean(current.user) })),
+      // A role or a rule of the organization has changed since this page was opened
+      onForbidden: refresh,
+    })
     if (hasSession()) refresh()
-
-    // Follow a sign-in or sign-out that happens in another tab
-    const onStorage = event => {
-      if (event.key === 'access_token' && !event.newValue) setSession({ status: 'anonymous', user: null })
-      if (event.key === 'access_token' && !event.oldValue && event.newValue) refresh()
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
+    return onSessionChangeElsewhere(signedIn => {
+      forgetAccessToken()
+      if (signedIn) refresh()
+      else setSession({ status: 'anonymous', user: null })
+    })
   }, [refresh])
 
   const value = useMemo(() => ({
@@ -37,14 +39,13 @@ export function SessionProvider({ children }) {
     refresh,
     retry: () => { setSession({ status: 'checking', user: null }); return refresh() },
     signIn: async tokens => {
-      clearSession()
-      saveTokens(tokens)
+      startSession(tokens)
       await refresh()
     },
     signOut: async () => {
-      await logout().catch(() => {}) // the local session ends even when the server cannot be reached
+      await logout() // only the server can delete the cookie, so a failure must be shown and not hidden
       clearSession()
-      setSession({ status: 'anonymous', user: null })
+      setSession({ status: 'anonymous', user: null, left: true })
     },
     canManage: ['owner', 'admin'].includes(session.user?.role),
     canScan: Boolean(session.user) && session.user.role !== 'read_only',

@@ -62,3 +62,7 @@ def _load_secret_key() -> str:
 
 
 SECRET_KEY = _load_secret_key()
+
+# The key before the last change. Two-factor keys saved under it stay readable, and move to the
+# new key the next time their owner signs in. It is not accepted for anything else.
+PREVIOUS_SECRET_KEY = os.getenv("PREVIOUS_SECRET_KEY", "").strip()

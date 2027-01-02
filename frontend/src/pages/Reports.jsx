@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Button, Empty, Field, Load, Notice, PageHeader, Panel } from '../components/ui'
+import { Button, Empty, Field, Load, Notice, PageHeader, Section } from '../components/ui'
 import { createReport, download } from '../api'
 import { useAction } from '../hooks/useAction'
 import { useApi } from '../hooks/useApi'
@@ -26,7 +26,7 @@ function CreateReport({ devices, onCreated }) {
 
   if (!scanned.length) return null
   return (
-    <Panel title="Create a report" className="mb-6">
+    <Section title="Create a report" className="mb-12">
       <form onSubmit={create.run} className="grid items-end gap-4 md:grid-cols-[1fr_1fr_auto]">
         <Field label="Device" as="select" value={scanId} onChange={event => setScanId(event.target.value)}>
           {scanned.map(item => <option key={item.id} value={item.last_scan_id}>{item.hostname} (scanned {formatDate(item.last_scan)})</option>)}
@@ -36,7 +36,7 @@ function CreateReport({ devices, onCreated }) {
       </form>
       <Notice kind="error" className="mt-4">{create.error}</Notice>
       <Notice kind="success" className="mt-4">{created && `Created "${created}". Download it from the list below.`}</Notice>
-    </Panel>
+    </Section>
   )
 }
 
@@ -48,15 +48,15 @@ export default function Reports() {
 
   return (
     <>
-      <PageHeader title="Reports">PDF reports with the full results of one scan, ready to attach as audit evidence.</PageHeader>
+      <PageHeader title="Reports">The full results of one scan as a PDF, ready to attach as audit evidence</PageHeader>
       <Load from={[reports, devices]}>
         {(list, fleet) => (
           <>
             {canScan && <CreateReport devices={fleet} onCreated={reports.reload} />}
             <Notice kind="error" className="mb-4">{save.error}</Notice>
-            <div className="panel overflow-x-auto">
+            <Section title="Saved reports">
               {list.length ? (
-                <table className="table">
+                <div className="overflow-x-auto"><table className="table">
                   <thead><tr><th>Title</th><th>Created</th><th className="text-right">Size</th><th><span className="sr-only">Download</span></th></tr></thead>
                   <tbody>
                     {list.map(report => (
@@ -64,14 +64,14 @@ export default function Reports() {
                         <td className="font-medium">{report.title}</td>
                         <td className="whitespace-nowrap">{formatDateTime(report.created_at)}</td>
                         <td className="num whitespace-nowrap text-right">{report.file_size ? `${Math.max(1, Math.round(report.file_size / 1024))} kB` : ''}</td>
-                        <td className="text-right"><Button variant="quiet" disabled={save.busy} aria-label={`Download ${report.title}`} onClick={() => save.run(report)}>Download</Button></td>
+                        <td className="text-right"><button className="link disabled:opacity-50" disabled={save.busy} aria-label={`Download ${report.title}`} onClick={() => save.run(report)}>Download</button></td>
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></div>
               ) : fleet.some(device => device.last_scan_id) ? <Empty title="No reports yet">Reports you create are kept here for your whole team.</Empty>
                 : <Empty title="Nothing to report on yet" action={canScan && <Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>Scan a device first, then create a report from its results.</Empty>}
-            </div>
+            </Section>
           </>
         )}
       </Load>

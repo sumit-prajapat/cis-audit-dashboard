@@ -9,7 +9,7 @@ from database import get_db
 from models import Device, Organization, Scan, ScanCheck, User
 from routes.auth import _audit, get_current_user, get_scan_submitter
 from schemas import ScanCreate, ScanOut, ScanSummary
-from services.notification_service import notify_scan_completion
+from services.notification_service import notify_scan
 from services.posture_service import (
     SEVERITIES, average, latest_scans, risk_score, scan_score, visible_devices,
 )
@@ -63,6 +63,12 @@ def submit_scan(
     device.last_seen = now
     db.flush()
 
+    previous = db.query(Scan).filter(Scan.device_id == device.id).order_by(Scan.created_at.desc(), Scan.id.desc()).first()
+    passed_before = {
+        check_id for check_id, in db.query(ScanCheck.check_id).filter(ScanCheck.scan_id == previous.id, ScanCheck.status == "PASS")
+    } if previous else set()
+    new_problems = [r.title for r in payload.results if r.status.value == "FAIL" and r.check_id in passed_before]
+
     statuses = [result.status.value for result in payload.results]
     passed, failed, warnings, skipped = (statuses.count(s) for s in ("PASS", "FAIL", "WARN", "SKIP"))
     total = len(statuses)
@@ -114,13 +120,16 @@ def submit_scan(
     device.last_scan_status = "completed"
 
     db.flush()
-    _audit(db, action="scan.submitted", resource_type="scan", org_id=org.id, user_id=current_user.id, resource_id=scan.id, request=request)
+    _audit(db, action="scan.submitted", resource_type="scan", org_id=org.id, user_id=current_user.id, resource_id=scan.id, request=request, details={"name": device.hostname, "score": score})
     db.commit()
     db.refresh(scan)
 
+    managers = [
+        email for email, in db.query(User.email).filter(User.org_id == org.id, User.role.in_(("owner", "admin")), User.is_active.is_(True))
+    ] if new_problems else []
     # After the response, so a slow webhook cannot hold up or fail the upload.
     background_tasks.add_task(
-        notify_scan_completion, device.hostname, score, failures["critical"], dict(org.settings or {})
+        notify_scan, dict(org.settings or {}), managers, device.hostname, scan.id, score, failures["critical"], new_problems
     )
     return scan
 
@@ -288,7 +297,7 @@ def remove_device(
     device = _get_device_or_404(db, device_id, current_user.org_id)
     device.is_deleted = True
     device.is_active = False
-    _audit(db, action="device.removed", resource_type="device", org_id=current_user.org_id, user_id=current_user.id, resource_id=device.id, request=request)
+    _audit(db, action="device.removed", resource_type="device", org_id=current_user.org_id, user_id=current_user.id, resource_id=device.id, request=request, details={"name": device.hostname})
     db.commit()
     return {"message": f"{device.hostname} removed"}
 

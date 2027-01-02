@@ -1,14 +1,24 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { CheckCircle2, CircleDashed, CircleSlash, XCircle } from 'lucide-react'
-import { Empty, Load, PageHeader, Score } from '../components/ui'
+import { Empty, Load, PageHeader, Status } from '../components/ui'
 import { useApi } from '../hooks/useApi'
+import { checkName } from '../lib/checks'
 
 const STATES = {
-  Compliant: ['All checks pass', 'text-pass', CheckCircle2],
-  Partial: ['Some checks fail', 'text-warn', CircleDashed],
-  'Non-Compliant': ['Most checks fail', 'text-fail', XCircle],
-  'Not assessed': ['Not assessed', 'text-soft', CircleSlash],
+  Compliant: ['All checks pass', 'PASS'],
+  Partial: ['Some checks fail', 'WARN'],
+  'Non-Compliant': ['Most checks fail', 'FAIL'],
+  'Not assessed': ['Not assessed', 'SKIP'],
+}
+
+/** Checks that keep a control from being met, each linking to its finding. */
+function NeedsWork({ checks, className }) {
+  if (!checks.length) return null
+  return (
+    <ul className={`space-y-0.5 ${className || ''}`}>
+      {checks.map(check => <li key={check}><Link className="name font-normal" to={`/findings?check=${check}`}>{checkName(check)}</Link></li>)}
+    </ul>
+  )
 }
 
 export default function Compliance() {
@@ -23,39 +33,36 @@ export default function Compliance() {
       <Load from={overview}>
         {({ frameworks }) => {
           if (frameworks.every(item => item.score == null)) {
-            return <div className="panel"><Empty title="No evidence yet" action={<Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>Scan a device to see which controls its settings support.</Empty></div>
+            return <Empty title="No evidence yet" action={<Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>Scan a device to see which controls its settings support.</Empty>
           }
           const framework = frameworks[selected]
           return (
             <>
-              <div role="group" aria-label="Framework" className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <div role="group" aria-label="Framework" className="mb-8 flex gap-x-10 overflow-x-auto border-b border-line">
                 {frameworks.map((item, index) => (
                   <button key={item.framework} onClick={() => setSelected(index)} aria-pressed={index === selected}
-                    className={`rounded-md border px-4 py-3 text-left ${index === selected ? 'border-accent bg-panel ring-1 ring-accent' : 'border-line bg-panel hover:bg-sunken'}`}>
-                    <span className="block font-semibold">{item.framework}</span>
-                    <span className="num block text-sm text-soft">
-                      {item.score == null ? 'Not assessed' : `${Math.round(item.score)}% of checks pass`}
-                    </span>
+                    className={`shrink-0 border-b-2 pb-3 text-left transition-colors ${index === selected ? 'border-ink' : 'border-transparent text-soft hover:text-ink'}`}>
+                    <span className={`block ${index === selected ? 'font-semibold' : 'font-medium'}`}>{item.framework}</span>
+                    <span className="num block text-sm text-soft">{item.score == null ? 'Not assessed' : `${Math.round(item.score)}% of checks pass`}</span>
                   </button>
                 ))}
               </div>
-              <h2 className="mb-3">{framework.framework}: {framework.controls_compliant} of {framework.controls_assessed} assessed controls fully met</h2>
-              <div className="panel overflow-x-auto">
+              <h2 className="mb-3">{framework.controls_compliant} of {framework.controls_assessed} assessed controls fully met</h2>
+              <div className="overflow-x-auto">
                 <table className="table">
-                  <thead><tr><th>Control</th><th>Result</th><th>Checks passed</th><th>Needs work</th></tr></thead>
+                  <thead><tr><th>Control</th><th>Result</th><th className="text-right max-md:hidden">Checks passed</th><th className="!pl-10 max-md:hidden">Needs work</th></tr></thead>
                   <tbody>
                     {framework.controls.map(control => {
-                      const [label, color, Icon] = STATES[control.status]
+                      const [label, mark] = STATES[control.status]
                       return (
                         <tr key={control.control}>
-                          <td className="min-w-56"><span className="font-medium">{control.control}</span><div className="text-soft">{control.title}</div></td>
-                          <td><span className={`inline-flex items-center gap-1.5 whitespace-nowrap font-medium ${color}`}><Icon size={16} aria-hidden />{label}</span></td>
-                          <td className="whitespace-nowrap">{control.total > 0 && <><Score value={control.score} /><span className="num ml-3 text-soft">{control.passed} of {control.total}</span></>}</td>
-                          <td className="min-w-48">
-                            <span className="flex flex-wrap gap-x-3 gap-y-1">
-                              {control.failing_checks.map(check => <Link key={check} className="link whitespace-nowrap" to={`/findings?check=${check}`}>{check}</Link>)}
-                            </span>
+                          <td className="md:min-w-64">
+                            <span className="flex gap-x-4 max-md:flex-col"><span className="w-20 shrink-0 font-medium">{control.control}</span><span>{control.title}</span></span>
+                            <NeedsWork checks={control.failing_checks} className="mt-2 md:hidden" />
                           </td>
+                          <td><Status value={mark}>{label}</Status></td>
+                          <td className="num whitespace-nowrap text-right max-md:hidden">{control.total > 0 && `${control.passed} of ${control.total}`}</td>
+                          <td className="min-w-72 !pl-10 max-md:hidden"><NeedsWork checks={control.failing_checks} /></td>
                         </tr>
                       )
                     })}

@@ -65,7 +65,7 @@ app.add_middleware(RequestContextMiddleware)
 app.add_middleware(
     CSRFMiddleware,
     exempt_paths={
-        "/auth/login", "/auth/logout", "/auth/logout-all", "/auth/register", "/auth/refresh",
+        "/auth/login", "/auth/login/two-factor", "/auth/logout", "/auth/logout-all", "/auth/register", "/auth/refresh",
         "/auth/password-reset/request", "/auth/password-reset/confirm",
         "/auth/verify-email", "/auth/verify-email/request",
     },

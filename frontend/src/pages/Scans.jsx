@@ -41,17 +41,15 @@ export default function Scans() {
           <Button variant="quiet" disabled={exporting.busy} onClick={() => exporting.run('csv')}>Export CSV</Button>
           <Button variant="quiet" disabled={exporting.busy} onClick={() => exporting.run('excel')}>Export Excel</Button>
         </>
-      )}>Every scan your organization has uploaded, newest first.</PageHeader>
+      )} />
       <Notice kind="error" className="mb-4">{exporting.error}</Notice>
       <Load from={scans}>
         {list => {
           if (!list.length) {
             return (
-              <div className="panel">
-                <Empty title="No scans yet" action={canScan && <Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>
-                  Results appear here as soon as a scanner uploads them.
-                </Empty>
-              </div>
+              <Empty title="No scans yet" action={canScan && <Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>
+                Results appear here as soon as a scanner uploads them.
+              </Empty>
             )
           }
           const change = changes(list)
@@ -64,19 +62,19 @@ export default function Scans() {
                   value={search} onChange={event => setSearch(event.target.value)} />
                 <span className="text-sm text-soft" role="status">{count(shown.length, 'scan')}</span>
               </div>
-              <div className="panel overflow-x-auto">
+              <div className="overflow-x-auto">
                 {shown.length ? (
                   <table className="table">
-                    <thead><tr><th>Scanned</th><th>Device</th><th>Score</th><th>Since previous</th><th className="text-right">Failed</th><th className="text-right">Warnings</th></tr></thead>
+                    <thead><tr><th>Scanned</th><th>Device</th><th className="text-right">Score</th><th className="max-sm:hidden">Since previous scan</th><th className="text-right max-sm:hidden">Failed</th><th className="text-right max-sm:hidden">Warnings</th></tr></thead>
                     <tbody>
                       {shown.map(scan => (
-                        <tr key={scan.id} className="hover:bg-sunken">
-                          <td className="whitespace-nowrap"><Link className="link" to={`/scans/${scan.id}`}>{formatDateTime(scan.scanned_at)}</Link></td>
+                        <tr key={scan.id}>
+                          <td className="sm:whitespace-nowrap"><Link className="name" to={`/scans/${scan.id}`}>{formatDateTime(scan.scanned_at)}</Link></td>
                           <td>{scan.hostname}<div className="text-soft">{osName(scan.os_type)}</div></td>
-                          <td><Score value={scan.score} /></td>
-                          <td className="num whitespace-nowrap"><Change value={change.get(scan.id)} /></td>
-                          <td className="num text-right">{scan.failed}</td>
-                          <td className="num text-right">{scan.warnings}</td>
+                          <td className="text-right"><Score value={scan.score} /></td>
+                          <td className="num whitespace-nowrap max-sm:hidden"><Change value={change.get(scan.id)} /></td>
+                          <td className="num text-right max-sm:hidden">{scan.failed}</td>
+                          <td className="num text-right max-sm:hidden">{scan.warnings}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -84,7 +82,7 @@ export default function Scans() {
                 ) : <Empty title="No scans match">Try another device name.</Empty>}
               </div>
               {list.length === limit && limit < 200 && (
-                <div className="mt-4 text-center"><Button variant="quiet" onClick={() => setLimit(200)}>Show older scans</Button></div>
+                <div className="mt-4"><Button variant="quiet" onClick={() => setLimit(200)}>Show older scans</Button></div>
               )}
             </>
           )

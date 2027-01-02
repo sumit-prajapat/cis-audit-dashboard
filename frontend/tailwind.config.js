@@ -6,7 +6,7 @@ export default {
   content: ['./index.html', './src/**/*.{js,jsx}'],
   theme: {
     extend: {
-      fontFamily: { sans: ['"Public Sans Variable"', 'system-ui', 'sans-serif'] },
+      fontFamily: { sans: ['"Archivo Variable"', 'system-ui', 'sans-serif'] },
       colors: {
         page: token('page'),
         panel: token('panel'),
@@ -14,9 +14,9 @@ export default {
         line: token('line'),
         ink: token('ink'),
         soft: token('soft'),
-        accent: { DEFAULT: token('accent'), ink: token('accent-ink') },
-        rail: { DEFAULT: token('rail'), ink: token('rail-ink'), soft: token('rail-soft'), active: token('rail-active') },
-        // Text and marks that carry a result. Always paired with a word or an icon.
+        action: { DEFAULT: token('action'), ink: token('action-ink') },
+        accent: token('accent'),
+        // Text and marks that carry a result. Always paired with a word or a shape.
         pass: { DEFAULT: token('pass'), mark: token('pass-mark') },
         warn: { DEFAULT: token('warn'), mark: token('warn-mark') },
         fail: { DEFAULT: token('fail'), mark: token('fail-mark') },

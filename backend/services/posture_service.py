@@ -15,6 +15,7 @@ from models import Device, Scan, ScanCheck
 SEVERITIES = ("critical", "high", "medium", "low")
 SEVERITY_WEIGHTS = {"critical": 10, "high": 5, "medium": 2, "low": 1}
 STALE_AFTER_DAYS = 30
+SHEET_DEVICES = 15  # devices on the overview sheet, which shows every single check
 
 
 def visible_devices(db: Session, org_id: str):
@@ -113,6 +114,8 @@ def build_findings(db: Session, scans: List[Scan]) -> Dict:
     status_counts = dict.fromkeys(("PASS", "FAIL", "WARN", "SKIP"), 0)
     severity_counts = dict.fromkeys(SEVERITIES, 0)
     checks_by_device = defaultdict(list)
+    results_by_device = defaultdict(dict)
+    titles: Dict[str, str] = {}
     findings: Dict[str, Dict] = {}
 
     rows = (
@@ -128,6 +131,8 @@ def build_findings(db: Session, scans: List[Scan]) -> Dict:
         scan = by_scan[row.scan_id]
         severity = (row.severity or "").lower()
         checks_by_device[scan.device_id].append((row.status, severity))
+        results_by_device[scan.device_id][row.check_id] = row.status
+        titles[row.check_id] = row.title
         if row.status in status_counts:
             status_counts[row.status] += 1
         if row.status == "FAIL" and severity in severity_counts:
@@ -157,7 +162,25 @@ def build_findings(db: Session, scans: List[Scan]) -> Dict:
         "severity_counts": severity_counts,
         "findings": sorted(findings.values(), key=priority),
         "risk_by_device": {device_id: risk_score(checks) for device_id, checks in checks_by_device.items()},
+        "results_by_device": results_by_device,
+        "titles": titles,
     }
+
+
+def build_sheet(device_rows: List[Dict], issues: Dict) -> Dict:
+    """Every check of the devices most at risk, for the sheet on the overview."""
+    rows = [
+        {
+            **{key: row[key] for key in ("device_id", "scan_id", "hostname", "os_type", "score", "scanned_at")},
+            "checks": [
+                {"check_id": check_id, "status": status}
+                for check_id, status in sorted(issues["results_by_device"][row["device_id"]].items())
+            ],
+        }
+        for row in device_rows[:SHEET_DEVICES]
+    ]
+    shown = {check["check_id"] for row in rows for check in row["checks"]}
+    return {"rows": rows, "titles": {check_id: issues["titles"][check_id] for check_id in sorted(shown)}}
 
 
 def build_overview(db: Session, org_id: str, days: int) -> Dict:
@@ -209,4 +232,5 @@ def build_overview(db: Session, org_id: str, days: int) -> Dict:
         "trend": trend,
         "findings": issues["findings"],
         "device_posture": device_rows,
+        "sheet": build_sheet(device_rows, issues),
     }

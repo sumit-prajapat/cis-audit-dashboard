@@ -3,6 +3,7 @@ Sliding-window rate limiting, held in memory.
 
 Counters are per process. Move them to Redis before running more than one worker.
 """
+import ipaddress
 import math
 import threading
 import time
@@ -17,13 +18,32 @@ from config_env import CLIENT_IP_HEADER
 EXEMPT_PATHS = {"/", "/health", "/health/ready"}
 
 
-def client_ip(request: Request) -> str:
-    """Real client IP. Only trusts a proxy header that was configured explicitly."""
+# The website passes sign-in requests on to this server (see frontend/vercel.json), so they arrive
+# from Vercel's address. Vercel puts the visitor's address in this header.
+WEBSITE_PROXY_HEADER = "x-vercel-forwarded-for"
+# All visitors share Vercel's few addresses, so a limit per connection has to be this much higher.
+SHARED_CONNECTION_FACTOR = 5
+
+
+def connection_ip(request: Request) -> str:
+    """Address of whoever connected to us. Only trusts a proxy header that was configured explicitly."""
     if CLIENT_IP_HEADER:
         forwarded = request.headers.get(CLIENT_IP_HEADER, "").split(",")[0].strip()
         if forwarded:
             return forwarded[:45]
     return request.client.host if request.client else "unknown"
+
+
+def client_ip(request: Request) -> str:
+    """
+    Address of the visitor. Someone who calls this server directly can make up the website's header,
+    so limits must count the connection as well. See over_limit().
+    """
+    forwarded = request.headers.get(WEBSITE_PROXY_HEADER, "").split(",")[0].strip()
+    try:
+        return str(ipaddress.ip_address(forwarded)) if forwarded else connection_ip(request)
+    except ValueError:
+        return connection_ip(request)
 
 
 class RateLimiter:
@@ -64,10 +84,18 @@ class RateLimiter:
 rate_limiter = RateLimiter()
 
 
+def over_limit(request: Request, scope: str, limit: int, window_seconds: int, subject: str = "") -> int:
+    """Count a request. Returns 0 if it is allowed, else the seconds to wait."""
+    visitor, connection = client_ip(request), connection_ip(request)
+    wait = rate_limiter.hit(f"{scope}:{visitor}:{subject}", limit, window_seconds)
+    if not wait and visitor != connection:
+        wait = rate_limiter.hit(f"{scope}:via:{connection}:{subject}", limit * SHARED_CONNECTION_FACTOR, window_seconds)
+    return wait
+
+
 def enforce_rate_limit(request: Request, scope: str, limit: int, window_seconds: int = 900, subject: str = "") -> None:
     """Raise 429 when this client (optionally for one subject, such as an email) goes over the limit."""
-    key = f"{scope}:{client_ip(request)}:{subject.strip().lower()}"
-    retry_after = rate_limiter.hit(key, limit, window_seconds)
+    retry_after = over_limit(request, scope, limit, window_seconds, subject.strip().lower())
     if retry_after:
         minutes = math.ceil(retry_after / 60)
         raise HTTPException(
@@ -87,7 +115,7 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
         if request.url.path in EXEMPT_PATHS:
             return await call_next(request)
 
-        retry_after = rate_limiter.hit(f"global:{client_ip(request)}", self.requests_limit, self.window_seconds)
+        retry_after = over_limit(request, "global", self.requests_limit, self.window_seconds)
         if retry_after:
             return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
