@@ -15,7 +15,10 @@ A small scanner reads the security settings of a device and uploads the results.
 - **Compliance**: which framework controls the scan results support. This helps with an audit but does not replace one.
 - **Reports**: PDF reports, CSV and Excel exports.
 - **Teams**: separate organizations, with owner, admin, auditor and viewer roles.
-- **Optional**: email through Resend, Slack notifications, paid plans through Stripe.
+- **Sign-in security**: two-factor codes with recovery codes, which an owner can require from everyone, a list of signed-in devices, and account lockout.
+- **Activity log**: who signed in, changed settings and uploaded scans, for owners and admins.
+- **Alerts**: an email when a check that passed before fails, and every scan result in Slack.
+- **Optional services**: Resend for email, Slack, and Stripe for paid plans.
 
 ## Project layout
 

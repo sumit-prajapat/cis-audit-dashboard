@@ -6,6 +6,7 @@ import Layout from './components/Layout'
 import { Button, Empty, Notice, PageHeader } from './components/ui'
 import { errorMessage } from './api'
 import { SessionProvider, useSession } from './hooks/useSession'
+import { useAction } from './hooks/useAction'
 import Login from './pages/Login'
 
 const Dashboard = lazy(() => import('./pages/Dashboard'))
@@ -18,6 +19,8 @@ const QuickScan = lazy(() => import('./pages/QuickScan'))
 const Compliance = lazy(() => import('./pages/Compliance'))
 const Reports = lazy(() => import('./pages/Reports'))
 const Settings = lazy(() => import('./pages/Settings'))
+const Activity = lazy(() => import('./pages/Activity'))
+const TwoFactorRequired = lazy(() => import('./pages/TwoFactorRequired'))
 const Billing = lazy(() => import('./pages/Billing'))
 const Onboarding = lazy(() => import('./pages/Onboarding'))
 const Register = lazy(() => import('./pages/Register'))
@@ -44,18 +47,26 @@ function Waiting() {
 function SignedInOnly() {
   const session = useSession()
   const location = useLocation()
+  const leave = useAction(session.signOut)
   if (session.status === 'checking') return <Waiting />
-  if (session.status === 'anonymous') return <Navigate to="/login" replace state={{ from: location }} />
+  // After an expired session, signing in leads back to the same page. After signing out, the next person starts fresh.
+  if (session.status === 'anonymous') return <Navigate to="/login" replace state={session.left ? null : { from: location }} />
   if (session.status === 'unreachable') {
     return (
       <div className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-5 px-4">
         <Brand />
-        <Notice kind="error">{errorMessage(session.error)}</Notice>
-        <div className="flex gap-2"><Button onClick={session.retry}>Try again</Button><Button variant="quiet" onClick={session.signOut}>Sign out</Button></div>
+        <Notice kind="error">{leave.error || errorMessage(session.error)}</Notice>
+        <div className="flex gap-2"><Button onClick={session.retry}>Try again</Button><Button variant="quiet" busy={leave.busy} onClick={leave.run}>Sign out</Button></div>
       </div>
     )
   }
+  if (session.user.must_set_up_two_factor) return <TwoFactorRequired />
   return <Outlet />
+}
+
+/** Managers only. The server refuses everyone else too. */
+function ManagersOnly({ children }) {
+  return useSession().canManage ? children : <NotFound />
 }
 
 /** Sign-in pages. Someone who is signed in goes on to the page they came for. */
@@ -71,7 +82,7 @@ function NotFound() {
   return (
     <>
       <PageHeader title="Page not found" />
-      <div className="panel"><Empty title="There is nothing at this address" action={<Link className="btn btn-primary" to="/dashboard">Go to overview</Link>}>The link may be old or mistyped.</Empty></div>
+      <Empty title="There is nothing at this address" action={<Link className="btn btn-primary" to="/dashboard">Go to overview</Link>}>The link may be old or mistyped.</Empty>
     </>
   )
 }
@@ -105,6 +116,7 @@ export default function App() {
                   <Route path="/compliance" element={<Compliance />} />
                   <Route path="/reports" element={<Reports />} />
                   <Route path="/settings" element={<Settings />} />
+                  <Route path="/activity" element={<ManagersOnly><Activity /></ManagersOnly>} />
                   <Route path="/billing" element={<Billing />} />
                   <Route path="/onboarding" element={<Onboarding />} />
                   {/* Pages that were merged into others */}

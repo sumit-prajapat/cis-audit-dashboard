@@ -37,14 +37,6 @@ export const ROLES = {
 }
 export const roleLabel = role => ROLES[role]?.label || role
 
-/** Check IDs look like WIN-ACC-001. The middle part is the area it belongs to. */
-const AREAS = {
-  ACC: 'Password and lockout policy', PWD: 'Password and lockout policy', USR: 'User accounts', FW: 'Firewall',
-  RDP: 'Remote access', SSH: 'Remote access', UPD: 'Updates', AV: 'Antivirus', AUD: 'Audit logging',
-  SVC: 'Unneeded services', SEC: 'System protection', SYS: 'System protection', CRON: 'System protection',
-}
-export const areaOf = checkId => AREAS[checkId?.split('-')[1]] || 'Other'
-
 export const SEVERITIES = ['critical', 'high', 'medium', 'low']
 export const severityRank = severity => {
   const rank = SEVERITIES.indexOf(severity?.toLowerCase())

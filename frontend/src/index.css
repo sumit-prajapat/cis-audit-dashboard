@@ -2,63 +2,58 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Text colors reach at least 4.5:1 on their surfaces. The -mark colors are for chart fills. */
+/* Text colors reach at least 4.5:1 on page, panel and sunken. The -mark colors are for the result marks. */
 :root {
   color-scheme: light;
-  --page: 237 241 243;
+  --page: 252 252 251;
   --panel: 255 255 255;
-  --sunken: 245 248 249;
-  --line: 211 220 225;
-  --ink: 20 35 43;
-  --soft: 79 96 105;
-  --accent: 14 94 126;
-  --accent-ink: 255 255 255;
-  --rail: 18 50 64;
-  --rail-ink: 240 246 248;
-  --rail-soft: 169 192 202;
-  --rail-active: 36 76 93;
-  --pass: 24 112 68;
-  --pass-mark: 31 138 85;
-  --warn: 133 85 0;
-  --warn-mark: 217 142 4;
-  --fail: 176 38 30;
-  --fail-mark: 192 53 43;
-  --skip-mark: 160 174 182;
+  --sunken: 241 242 240;
+  --line: 217 220 216;
+  --ink: 27 29 31;
+  --soft: 88 93 97;
+  --action: 27 29 31;
+  --action-ink: 255 255 255;
+  --accent: 31 74 168;
+  --pass: 30 106 66;
+  --pass-mark: 74 134 102;
+  --warn: 128 80 0;
+  --warn-mark: 190 121 8;
+  --fail: 178 40 24;
+  --fail-mark: 194 50 31;
+  --skip-mark: 140 146 148;
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --page: 14 24 30;
-  --panel: 22 36 44;
-  --sunken: 28 44 53;
-  --line: 45 64 75;
-  --ink: 229 236 239;
-  --soft: 157 176 185;
-  --accent: 104 183 217;
-  --accent-ink: 10 26 34;
-  --rail: 10 18 23;
-  --rail-ink: 229 236 239;
-  --rail-soft: 142 163 173;
-  --rail-active: 28 44 53;
-  --pass: 92 199 146;
-  --pass-mark: 43 159 106;
-  --warn: 232 178 72;
-  --warn-mark: 201 144 15;
-  --fail: 244 139 130;
-  --fail-mark: 224 83 74;
-  --skip-mark: 84 104 115;
+  --page: 20 22 23;
+  --panel: 29 32 33;
+  --sunken: 29 32 33;
+  --line: 54 59 61;
+  --ink: 232 234 233;
+  --soft: 165 171 173;
+  --action: 232 234 233;
+  --action-ink: 20 22 23;
+  --accent: 148 181 255;
+  --pass: 126 201 158;
+  --pass-mark: 104 171 134;
+  --warn: 232 180 84;
+  --warn-mark: 222 164 58;
+  --fail: 247 142 126;
+  --fail-mark: 214 76 56;
+  --skip-mark: 124 131 133;
 }
 
 @layer base {
   html { @apply bg-page text-ink antialiased; }
-  body { @apply min-h-dvh text-[15px] leading-relaxed; }
-  h1, h2, h3 { @apply font-semibold leading-snug text-ink; text-wrap: balance; }
-  h1 { @apply text-[1.65rem] tracking-tight; }
-  h2 { @apply text-lg; }
-  h3 { @apply text-base; }
+  body { @apply min-h-dvh text-[15px] leading-normal; }
+  h1, h2, h3 { @apply font-semibold text-ink; text-wrap: balance; }
+  h1 { @apply text-[1.75rem] leading-9; }
+  h2 { @apply text-lg leading-6; }
+  h3 { @apply text-[15px] leading-6; }
   :focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 2px; }
   dialog { @apply text-ink; }
-  dialog::backdrop { background: rgb(8 18 24 / 0.55); }
+  dialog::backdrop { background: rgb(12 14 15 / 0.5); }
+  summary { @apply w-fit cursor-pointer; }
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
@@ -66,28 +61,40 @@
 }
 
 @layer components {
-  .panel { @apply rounded-md border border-line bg-panel; }
-  .link { @apply font-medium text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent; }
+  .link { @apply font-medium text-accent underline decoration-accent/35 underline-offset-[3px] hover:decoration-accent; }
+  /* A name that opens its own page. Quieter than .link, for lists where every row has one. */
+  .name { @apply font-medium text-ink underline decoration-line decoration-1 underline-offset-4 hover:decoration-ink; }
 
   .btn {
-    @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors
-      disabled:cursor-not-allowed disabled:opacity-55;
+    @apply inline-flex min-h-10 items-center justify-center gap-2 whitespace-nowrap rounded-md px-4 py-2 text-sm font-semibold transition-colors
+      disabled:cursor-not-allowed disabled:opacity-50;
   }
-  .btn-primary { @apply bg-accent text-accent-ink hover:bg-accent/90; }
-  .btn-quiet { @apply border border-line bg-panel text-ink hover:bg-sunken; }
+  .btn-primary { @apply bg-action text-action-ink hover:bg-action/85; }
+  .btn-quiet { @apply border border-line bg-panel text-ink hover:border-soft/60; }
   .btn-danger { @apply border border-fail/40 bg-panel text-fail hover:bg-fail/10; }
 
   .input {
-    @apply block h-11 w-full rounded-md border border-soft/50 bg-panel px-3 py-2 text-[15px] text-ink placeholder:text-soft/80
+    @apply block h-10 w-full rounded-md border border-soft/60 bg-panel px-3 py-2 text-[15px] leading-5 text-ink placeholder:text-soft
       focus:border-accent focus:outline focus:outline-2 focus:outline-offset-0 focus:outline-accent/40 disabled:opacity-60;
   }
-  .label { @apply mb-1.5 block text-sm font-medium text-ink; }
+  textarea.input { @apply h-auto; }
+  .label { @apply mb-2 block text-sm font-medium text-ink; }
+
+  /* The narrow width of the typeface, for column heads and other dense labels */
+  .narrow { font-stretch: 84%; }
 
   .table { @apply w-full border-collapse text-left text-sm; }
-  .table th { @apply whitespace-nowrap border-b border-line px-4 py-2.5 font-medium text-soft; }
-  .table td { @apply border-b border-line px-4 py-3 align-middle; }
-  .table tbody tr:last-child td { @apply border-b-0; }
+  .table th { @apply narrow whitespace-nowrap border-b border-ink/25 px-3 py-2 align-bottom font-medium text-soft; }
+  .table td { @apply border-b border-line px-3 py-3 align-top; }
+  .table :is(th, td):first-child { @apply pl-0; }
+  .table :is(th, td):last-child { @apply pr-0; }
+
+  /* A row tints past the text on both sides, so text and rules stay on the page margin */
+  .tint { --tint: rgb(var(--sunken)); }
+  .tint:hover, .tint-on { background: var(--tint); box-shadow: -12px 0 var(--tint), 12px 0 var(--tint); }
+  .spot { --tint: rgb(var(--accent) / 0.1); }
+  .spot:target { background: var(--tint); box-shadow: -12px 0 var(--tint), 12px 0 var(--tint); }
   .num { font-variant-numeric: tabular-nums; }
 
-  .skeleton { @apply animate-pulse rounded bg-line/70; }
+  .skeleton { @apply rounded bg-line/70; }
 }

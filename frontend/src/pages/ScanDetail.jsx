@@ -1,43 +1,30 @@
-import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
-import { Button, Load, Notice, PageHeader, STATUS, Severity, Status } from '../components/ui'
+import { useEffect } from 'react'
+import { Link, useLocation, useParams } from 'react-router-dom'
+import Mark from '../components/Mark'
+import { Button, Load, Notice, PageHeader, STATUS, Section, Severity } from '../components/ui'
 import { download } from '../api'
 import { useAction } from '../hooks/useAction'
 import { useApi } from '../hooks/useApi'
-import { areaOf, count, formatDateTime, formatScore, osName, severityRank } from '../lib/format'
+import { areaOf, byArea, checkName, problemName } from '../lib/checks'
+import { count, formatDateTime, formatScore, osName, severityRank } from '../lib/format'
 
 const ORDER = ['FAIL', 'WARN', 'PASS', 'SKIP']
 const byUrgency = (a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || severityRank(a.severity) - severityRank(b.severity)
+const nameOf = check => problemName(check.check_id, check.title, check.status === 'FAIL')
 
-function groupByArea(results) {
-  const areas = new Map()
-  for (const result of results) {
-    const area = areaOf(result.check_id)
-    areas.set(area, [...(areas.get(area) || []), result])
-  }
-  return [...areas].map(([area, checks]) => [area, checks.sort(byUrgency)]).sort(([a], [b]) => a.localeCompare(b))
-}
-
-/** The whole scan on one sheet: a square per check, grouped by area. Each square leads to its check. */
-function CheckSheet({ areas, onPick }) {
+/** The whole scan at a glance: a mark per check, grouped by area. Each mark leads to its check. */
+function ScanSheet({ results }) {
   return (
-    <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
-      {areas.map(([area, checks]) => (
+    <div className="mb-12 grid gap-x-8 gap-y-5 rounded-lg bg-sunken p-6 grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
+      {byArea(results).map(([area, checks]) => (
         <div key={area}>
-          <div className="mb-1.5 flex justify-between gap-3 text-sm">
-            <span className="font-medium">{area}</span>
-            <span className="num text-soft">{checks.filter(c => c.status === 'PASS').length} of {checks.length} pass</span>
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {checks.map(check => {
-              const { label, mark, Icon } = STATUS[check.status] || STATUS.SKIP
-              return (
-                <a key={check.id} href={`#${check.check_id}`} onClick={() => onPick(check)} title={`${check.title}: ${label}`} aria-label={`${check.title}: ${label}`}
-                  className={`flex h-7 w-7 items-center justify-center rounded ${mark} text-white transition-transform hover:scale-110`}>
-                  <Icon size={15} aria-hidden />
-                </a>
-              )
-            })}
+          <h2 className="text-sm font-medium">{area}</h2>
+          <p className="num text-sm text-soft">{checks.filter(check => check.status === 'PASS').length} of {checks.length} passed</p>
+          <div className="-ml-[3px] mt-1 flex flex-wrap">
+            {checks.map(check => (
+              <a key={check.id} href={`#${check.check_id}`} title={`${nameOf(check)}: ${STATUS[check.status]?.label}`} aria-label={`${nameOf(check)}: ${STATUS[check.status]?.label}`}
+                className="rounded p-[3px] hover:bg-line"><Mark status={check.status} /></a>
+            ))}
           </div>
         </div>
       ))}
@@ -45,68 +32,84 @@ function CheckSheet({ areas, onPick }) {
   )
 }
 
-function Check({ check }) {
-  const needsWork = ['FAIL', 'WARN'].includes(check.status)
+/** A check that needs work, with everything needed to fix it. */
+function OpenCheck({ check }) {
   return (
-    <li id={check.check_id} className="scroll-mt-20 border-b border-line px-5 py-4 last:border-0 target:bg-accent/10">
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-1">
+    <li id={check.check_id} className="spot grid scroll-mt-20 gap-x-12 gap-y-4 border-b border-line py-6 last:border-0 lg:grid-cols-[1fr_1.15fr]">
+      <div className="grid grid-cols-[18px_1fr] gap-x-3">
+        <Mark status={check.status} className="mt-0.5" />
         <div>
-          <h3>{check.title}</h3>
-          <p className="text-sm text-soft">{areaOf(check.check_id)}, {check.check_id}</p>
+          <h3>{nameOf(check)}</h3>
+          {check.description && <p className="mt-1 text-sm text-soft">{check.description.replace(/ — /g, ': ')}</p>}
+          <p className="mt-2 flex flex-wrap gap-x-4 text-sm"><Severity value={check.severity} /><span className="text-soft">{areaOf(check.check_id)}</span><span className="text-soft">{check.check_id}</span></p>
         </div>
-        <div className="flex items-center gap-5 text-sm"><Severity value={check.severity} /><Status value={check.status} /></div>
       </div>
-      {check.description && <p className="mt-2 max-w-prose text-soft">{check.description}</p>}
-      <dl className="mt-2 grid max-w-prose gap-x-3 gap-y-1 text-sm sm:grid-cols-[6rem_1fr]">
-        {check.actual_value && <><dt className="text-soft">Found</dt><dd className="break-words">{check.actual_value}</dd></>}
-        {needsWork && check.expected_value && <><dt className="text-soft">Expected</dt><dd className="break-words">{check.expected_value}</dd></>}
-        {needsWork && check.remediation && <><dt className="text-soft">How to fix</dt><dd className="whitespace-pre-line break-words">{check.remediation}</dd></>}
+      <dl className="grid content-start gap-x-4 gap-y-1.5 pl-[30px] text-sm sm:grid-cols-[5rem_1fr] lg:pl-0">
+        {check.actual_value && <><dt className="text-soft">Found</dt><dd className="break-words font-medium">{check.actual_value}</dd></>}
+        {check.expected_value && <><dt className="text-soft">Expected</dt><dd className="break-words">{check.expected_value}</dd></>}
+        {check.remediation && <><dt className="text-soft">How to fix</dt><dd className="whitespace-pre-line break-words">{check.remediation}</dd></>}
       </dl>
     </li>
   )
 }
 
+/** Checks that need nothing. One line each, with the value as evidence. */
+function SettledChecks({ checks }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="table">
+        <thead><tr><th>Check</th><th>Found</th><th>Area</th><th>Check ID</th></tr></thead>
+        <tbody>
+          {checks.map(check => (
+            <tr key={check.id} id={check.check_id} className="spot scroll-mt-20">
+              <td className="min-w-52"><span className="flex gap-3"><Mark status={check.status} /><span className="font-medium">{checkName(check.check_id, check.title)}</span></span></td>
+              <td className="break-words">{check.actual_value}</td>
+              <td className="whitespace-nowrap text-soft">{areaOf(check.check_id)}</td>
+              <td className="whitespace-nowrap text-soft">{check.check_id}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 export default function ScanDetail() {
   const { id } = useParams()
+  const { hash } = useLocation()
   const scan = useApi(`/api/scans/${id}`)
-  const [filter, setFilter] = useState('')
   const pdf = useAction(() => download(`/api/reports/${id}/pdf`, 'scan-report.pdf'))
+  const ready = Boolean(scan.data)
+
+  // A link from another page points at one check, which exists only after the results have loaded.
+  // Setting the address again also makes the browser highlight it.
+  useEffect(() => {
+    if (ready && hash) window.location.replace(hash)
+  }, [ready]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <Load from={scan}>
       {data => {
         const results = [...data.results].sort(byUrgency)
-        const totals = Object.fromEntries(ORDER.map(key => [key, results.filter(r => r.status === key).length]))
-        const shown = results.filter(result => !filter || result.status === filter)
+        const open = results.filter(check => ['FAIL', 'WARN'].includes(check.status))
+        const settled = results.filter(check => !open.includes(check))
+        const failed = open.filter(check => check.status === 'FAIL').length
         return (
           <>
-            <p className="mb-2 text-sm"><Link className="link" to="/scans">Scans</Link></p>
             <PageHeader title={data.hostname || 'Scan results'} actions={
               <>
                 <Link className="btn btn-quiet" to={`/devices/${data.device_id}`}>Device history</Link>
                 <Button busy={pdf.busy} onClick={pdf.run}>Download PDF</Button>
               </>
             }>
-              {osName(data.os_type)}, scanned {formatDateTime(data.scanned_at)}
+              Score {formatScore(data.score)}, {failed ? `${count(failed, 'check')} failed` : 'no checks failed'}. {osName(data.os_type)}, scanned {formatDateTime(data.scanned_at)}.
             </PageHeader>
-            <Notice kind="error" className="mb-4">{pdf.error}</Notice>
-
-            <section className="panel mb-6 p-5">
-              <p className="mb-5 text-xl font-semibold">
-                {formatScore(data.score)} compliant. {totals.FAIL ? `${count(totals.FAIL, 'check')} failed.` : 'No checks failed.'}
-              </p>
-              <CheckSheet areas={groupByArea(results)} onPick={check => { if (filter && filter !== check.status) setFilter('') }} />
-            </section>
-
-            <div role="group" aria-label="Show results" className="mb-4 flex flex-wrap gap-2">
-              {[['', `All ${results.length}`], ...ORDER.filter(key => totals[key]).map(key => [key, `${STATUS[key].label} ${totals[key]}`])].map(([key, label]) => (
-                <button key={key} onClick={() => setFilter(key)} aria-pressed={filter === key}
-                  className={`num min-h-9 rounded-md border px-3 text-sm font-medium ${filter === key ? 'border-accent bg-accent text-accent-ink' : 'border-line bg-panel hover:bg-sunken'}`}>
-                  {label}
-                </button>
-              ))}
+            <Notice kind="error" className="mb-6">{pdf.error}</Notice>
+            <ScanSheet results={results} />
+            <div className="space-y-12">
+              {open.length > 0 && <Section title="Needs work"><ul className="border-t border-ink/25">{open.map(check => <OpenCheck key={check.id} check={check} />)}</ul></Section>}
+              {settled.length > 0 && <Section title={settled.some(check => check.status === 'SKIP') ? 'Passed or skipped' : 'Passed'}><SettledChecks checks={settled} /></Section>}
             </div>
-            <ul className="panel">{shown.map(check => <Check key={check.id} check={check} />)}</ul>
           </>
         )
       }}

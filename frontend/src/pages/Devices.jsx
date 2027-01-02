@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
+import Mark from '../components/Mark'
 import { Empty, Load, PageHeader, Score } from '../components/ui'
 import { useApi } from '../hooks/useApi'
 import { useSession } from '../hooks/useSession'
@@ -21,9 +22,7 @@ export default function Devices() {
 
   return (
     <>
-      <PageHeader title="Devices" actions={canScan && <Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>
-        Risk is a score from the failed checks on a device. Critical failures weigh ten times as much as low ones.
-      </PageHeader>
+      <PageHeader title="Devices">Risk goes from 0 to 100 and counts severe problems more: a critical failure weighs ten times as much as a low one.</PageHeader>
       <Load from={[devices, overview]}>
         {(list, { device_posture }) => {
           const posture = new Map(device_posture.map(item => [item.device_id, item]))
@@ -35,11 +34,9 @@ export default function Devices() {
 
           if (!rows.length) {
             return (
-              <div className="panel">
-                <Empty title="No devices yet" action={canScan && <Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>
-                  A device is added automatically the first time you scan it.
-                </Empty>
-              </div>
+              <Empty title="No devices yet" action={canScan && <Link className="btn btn-primary" to="/quick-scan">Scan a device</Link>}>
+                A device is added automatically the first time you scan it.
+              </Empty>
             )
           }
           return (
@@ -52,21 +49,22 @@ export default function Devices() {
                 </select>
                 <span className="text-sm text-soft" role="status">{count(shown.length, 'device')}</span>
               </div>
-              <div className="panel overflow-x-auto">
+              <div className="overflow-x-auto">
                 {shown.length ? (
                   <table className="table">
-                    <thead><tr><th>Device</th><th>Score</th><th className="text-right">Risk</th><th className="text-right">Critical and high</th><th>Last scan</th></tr></thead>
+                    <thead><tr><th>Device</th><th className="text-right">Score</th><th className="text-right">Risk</th><th className="!pl-10 max-sm:hidden">Critical and high failures</th><th className="max-sm:hidden">Last scan</th></tr></thead>
                     <tbody>
                       {shown.map(row => (
-                        <tr key={row.id} className="hover:bg-sunken">
+                        <tr key={row.id}>
                           <td>
-                            <Link className="link" to={`/devices/${row.id}`}>{row.hostname}</Link>
+                            <Link className="name" to={`/devices/${row.id}`}>{row.hostname}</Link>
                             <div className="text-soft">{systemName(row.os_type, row.os_version)}</div>
+                            <div className="text-soft sm:hidden">{row.scanned_at ? `Scanned ${formatAgo(row.scanned_at)}` : 'Not scanned yet'}</div>
                           </td>
-                          <td><Score value={row.score} /></td>
-                          <td className="num text-right">{row.risk ?? ''}</td>
-                          <td className="num text-right">{row.critical == null ? '' : row.critical + row.high}</td>
-                          <td className="whitespace-nowrap">
+                          <td className="text-right"><Score value={row.score} /></td>
+                          <td className="num text-right">{row.risk == null ? '' : Math.round(row.risk)}</td>
+                          <td className="!pl-10 max-sm:hidden">{row.critical + row.high > 0 ? <span className="num inline-flex items-center gap-2"><Mark status="FAIL" />{row.critical + row.high}</span> : row.scanned_at && <span className="text-soft">None</span>}</td>
+                          <td className="whitespace-nowrap max-sm:hidden">
                             {formatAgo(row.scanned_at)}
                             {row.stale && <div className="text-warn">Scan again soon</div>}
                           </td>

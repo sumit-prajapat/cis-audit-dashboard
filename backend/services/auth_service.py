@@ -35,6 +35,10 @@ REMEMBER_ME_REFRESH_DAYS = int(os.getenv("REMEMBER_ME_REFRESH_DAYS", "30"))
 REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
 MAX_FAILED_LOGIN_ATTEMPTS = int(os.getenv("MAX_FAILED_LOGIN_ATTEMPTS", "5"))
 LOCKOUT_MINUTES = int(os.getenv("LOCKOUT_MINUTES", "15"))
+# A browser that reloads at the wrong moment never receives its new refresh token. For this long, the
+# token before it still works. Later use means that a copy of it is in someone else's hands.
+REFRESH_GRACE_SECONDS = 60
+TWO_FACTOR_MINUTES = 5  # time to type the code after the password
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -155,6 +159,27 @@ class AuthService:
         return token, expires_at
 
     @staticmethod
+    def create_two_factor_challenge(user: User, remember_me: bool) -> str:
+        """Proof that the password was right. Only the second step of signing in accepts it."""
+        return jwt.encode(
+            {
+                "type": "two_factor",
+                "sub": str(user.id),
+                "jti": str(uuid.uuid4()),
+                "remember_me": remember_me,
+                "iat": datetime.utcnow(),
+                "exp": datetime.utcnow() + timedelta(minutes=TWO_FACTOR_MINUTES),
+            },
+            SECRET_KEY,
+            algorithm=ALGORITHM,
+        )
+
+    @staticmethod
+    def lock_user(db: Session, user_id: str) -> Optional[User]:
+        """Load a user and make other requests for the same user wait until this one commits."""
+        return db.query(User).filter(User.id == user_id).populate_existing().with_for_update().first()
+
+    @staticmethod
     def decode_token(token: str) -> Optional[dict]:
         try:
             return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
@@ -222,6 +247,17 @@ class AuthService:
         return entry is not None
 
     @staticmethod
+    def refresh_token_state(db: Session, session: AuthSession, jti: str) -> str:
+        """"current", "just_replaced" (see REFRESH_GRACE_SECONDS), "reused" or "invalid"."""
+        entry = db.query(TokenBlacklist).filter(TokenBlacklist.jti == jti).first()
+        if not entry:
+            return "current" if session.refresh_jti == jti else "invalid"
+        if entry.reason != "rotated":
+            return "invalid"
+        age = datetime.utcnow() - entry.created_at
+        return "just_replaced" if age <= timedelta(seconds=REFRESH_GRACE_SECONDS) else "reused"
+
+    @staticmethod
     def revoke_session(db: Session, session: AuthSession, reason: str = "logout") -> None:
         if session.revoked_at:
             return
@@ -243,12 +279,13 @@ class AuthService:
         return len(revoked)
 
     @staticmethod
-    def rotate_refresh_session(db: Session, session: AuthSession, remember_me: Optional[bool] = None) -> Tuple[str, str, str]:
+    def rotate_refresh_session(db: Session, session: AuthSession, remember_me: Optional[bool] = None, keep_refresh_token: bool = False) -> Tuple[str, str, str]:
         if remember_me is None:
             remember_me = session.remember_me
 
-        new_refresh_jti = str(uuid.uuid4())
-        csrf_token = secrets.token_urlsafe(24)
+        # Keep the token that an unfinished request created, so that it does not matter which answer arrives last
+        new_refresh_jti = session.refresh_jti if keep_refresh_token else str(uuid.uuid4())
+        csrf_token = session.csrf_token if keep_refresh_token else secrets.token_urlsafe(24)
         session.refresh_jti = new_refresh_jti
         session.csrf_token = csrf_token
         session.remember_me = remember_me

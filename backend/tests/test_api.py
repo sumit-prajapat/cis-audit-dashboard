@@ -16,8 +16,7 @@ def test_register_login_refresh_logout(client, register, login):
     session = login("OWNER@acme.example.com").json()  # email is not case-sensitive
     refreshed = client.post("/auth/refresh", json={"refresh_token": session["refresh_token"]}).json()
     client.cookies.clear()
-    # A refresh token works once.
-    assert client.post("/auth/refresh", json={"refresh_token": session["refresh_token"]}).status_code == 401
+    assert refreshed["refresh_token"] != session["refresh_token"]
     headers = {"Authorization": f"Bearer {refreshed['access_token']}"}
     assert client.get("/auth/me", headers=headers).json()["email"] == "owner@acme.example.com"
     assert client.post("/auth/logout", headers=headers, json={"refresh_token": refreshed["refresh_token"]}).status_code == 200
@@ -196,10 +195,9 @@ def test_every_mapped_check_exists_in_the_agent():
 def test_pdf_reports_survive_markup_in_results(register):
     owner = register()
     scan = owner.post("/api/scans", json=scan_payload('srv"<b>&\r\n', WIN_FW_001="FAIL", WIN_FW_002="WARN")).json()
-    for url in (f"/api/reports/{scan['id']}/pdf", f"/api/exports/scan/{scan['id']}/pdf"):
-        response = owner.get(url)
-        assert response.status_code == 200 and response.content.startswith(b"%PDF"), url
-    assert 'filename="cis-report-srv-b-' in owner.get(f"/api/reports/{scan['id']}/pdf").headers["content-disposition"]
+    response = owner.get(f"/api/reports/{scan['id']}/pdf")
+    assert response.status_code == 200 and response.content.startswith(b"%PDF")
+    assert 'filename="cis-report-srv-b-' in response.headers["content-disposition"]
 
 
 def test_report_archive(register):

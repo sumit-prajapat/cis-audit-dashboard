@@ -8,25 +8,32 @@ Endpoints:
   POST /orgs/invite/:token/accept → accept invite (creates user if needed)
   DELETE /orgs/members/:user_id → remove member from org
   PUT  /orgs/members/:user_id/role → change member role
+  PUT  /orgs/me/two-factor    → require two-factor sign-in from every member
+  PUT  /orgs/me/alerts        → email managers when a device gets worse
+  GET  /orgs/activity         → who did what
 """
 import secrets
+import uuid
 from datetime import datetime, timedelta
 from typing import Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, Request, Response
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr, Field
 
 from config_env import FRONTEND_URL
 from database import get_db
 from middleware.rate_limiter import enforce_rate_limit
-from models import Organization, User, OrgMember, OrgInvite, Device
+from models import AuditLog, Organization, User, OrgMember, OrgInvite, Device
 from routes.auth import (
-    _audit, _issue_session_tokens, _normalize_role, _set_auth_cookies, get_current_user, get_password_hash,
+    _audit, _issue_session_tokens, _normalize_role, _refresh_token_for_body, _set_auth_cookies, check_password, check_two_factor,
+    get_current_user, get_password_hash, requires_two_factor,
 )
 from services.auth_service import AuthService
-from services.email_service import send_team_invite_email
+from services import two_factor_service
+from services.email_service import can_send_email, send_security_notice, send_team_invite_email
 from services.notification_service import send_slack_notification
 
 router = APIRouter()
@@ -40,6 +47,9 @@ class UpdateOrgRequest(BaseModel):
 
 class SlackWebhookRequest(BaseModel):
     webhook_url: Optional[str] = Field(default=None, max_length=500)
+
+class SwitchRequest(BaseModel):
+    enabled: bool
 
 class InviteRequest(BaseModel):
     email: EmailStr
@@ -79,6 +89,8 @@ def get_my_org(
             "role":       normalize_role(m.role),
             "joined_at":  m.created_at.isoformat(),
             "is_current": m.user_id == current_user.id,
+            # Who lacks two-factor is worth knowing for managers, and for attackers.
+            **({"two_factor": user.two_factor_enabled} if current_user.role in ("owner", "admin") else {}),
         }
         for m, user in rows
     ]
@@ -113,6 +125,9 @@ def get_my_org(
         "members":      members,
         "pending_invites": pending_invites,
         "slack_connected": bool((org.settings or {}).get("slack_webhook")),
+        "email_alerts": bool((org.settings or {}).get("email_alerts", True)),
+        "require_two_factor": requires_two_factor(org),
+        "can_send_email": can_send_email(),
     }
 
 
@@ -120,6 +135,7 @@ def get_my_org(
 @router.put("/me")
 def update_org(
     body: UpdateOrgRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -134,10 +150,114 @@ def update_org(
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Organization name cannot be empty")
+    _audit(db, action="org.renamed", resource_type="org", org_id=org.id, user_id=current_user.id, request=request, details={"name": name})
     org.name = name
     db.commit()
     db.refresh(org)
     return {"message": "Organization updated", "name": org.name}
+
+
+def _change_setting(db: Session, user: User, key: str, value) -> None:
+    """Change one setting of the user's organization. None removes it. Two changes at once both count."""
+    org = db.query(Organization).filter(Organization.id == user.org_id).populate_existing().with_for_update().first()
+    settings = {**(org.settings or {}), key: value}  # a new dict, because in-place changes to a JSON column are not saved
+    org.settings = {name: setting for name, setting in settings.items() if setting is not None}
+
+
+# ── PUT /orgs/me/two-factor ───────────────────────────────
+@router.put("/me/two-factor")
+def set_two_factor_requirement(
+    body: SwitchRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Members without two-factor can then do nothing but set it up."""
+    if current_user.role != "owner":
+        raise HTTPException(status_code=403, detail="Only the owner can change this")
+    if body.enabled and not current_user.two_factor_enabled:
+        raise HTTPException(status_code=400, detail="Turn on two-factor sign-in for your own account first")
+    _change_setting(db, current_user, "require_two_factor", body.enabled)
+    _audit(db, action="org.two_factor_required" if body.enabled else "org.two_factor_optional", resource_type="org", org_id=current_user.org_id, user_id=current_user.id, request=request)
+    db.commit()
+    return {"require_two_factor": body.enabled}
+
+
+# ── PUT /orgs/me/alerts ───────────────────────────────────
+@router.put("/me/alerts")
+def set_email_alerts(
+    body: SwitchRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only owners and admins can change notifications")
+    _change_setting(db, current_user, "email_alerts", body.enabled)
+    _audit(db, action="org.alerts_on" if body.enabled else "org.alerts_off", resource_type="org", org_id=current_user.org_id, user_id=current_user.id, request=request)
+    db.commit()
+    return {"email_alerts": body.enabled}
+
+
+# ── GET /orgs/activity ────────────────────────────────────
+ACTIVITY_KINDS = {"sign-in": ("auth.",), "organization": ("org.", "billing."), "scans": ("scan.", "device.", "report.")}
+
+
+@router.get("/activity")
+def list_activity(
+    kind: Optional[str] = Query(None, pattern="^(sign-in|organization|scans)$"),
+    before: Optional[uuid.UUID] = Query(None, description="ID of the last entry on the previous page"),
+    limit: int = Query(50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Who did what in this organization, newest first."""
+    if current_user.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only owners and admins can see the activity log")
+
+    # Older versions logged every token refresh, which says nothing about what anyone did.
+    query = db.query(AuditLog).filter(AuditLog.org_id == current_user.org_id, AuditLog.action != "auth.refresh")
+    if kind:
+        query = query.filter(or_(*(AuditLog.action.startswith(prefix) for prefix in ACTIVITY_KINDS[kind])))
+    if before:
+        last = query.filter(AuditLog.id == str(before)).first()
+        if not last:
+            raise HTTPException(status_code=404, detail="Entry not found")
+        query = query.filter(or_(
+            AuditLog.created_at < last.created_at,
+            and_(AuditLog.created_at == last.created_at, AuditLog.id < last.id),
+        ))
+    entries = query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit + 1).all()
+
+    people = {entry.user_id for entry in entries} | {entry.resource_id for entry in entries if entry.resource_type == "user"}
+    names = {
+        user_id: full_name or email
+        for user_id, full_name, email in db.query(User.id, User.full_name, User.email).filter(User.id.in_(people - {None}))
+    }
+
+    def target(entry):
+        if entry.new_values and entry.new_values.get("name"):
+            return entry.new_values["name"]
+        return names.get(entry.resource_id) if entry.resource_id != entry.user_id else None
+
+    return {
+        "entries": [
+            {
+                "id": entry.id,
+                "action": entry.action,
+                "actor": names.get(entry.user_id),
+                "target": target(entry),
+                "role": (entry.new_values or {}).get("role"),
+                "failed": entry.status == "failure",
+                "reason": entry.error_message,
+                "scan_id": entry.resource_id if entry.resource_type == "scan" else None,
+                "ip_address": entry.ip_address,
+                "created_at": entry.created_at.isoformat(),
+            }
+            for entry in entries[:limit]
+        ],
+        "has_more": len(entries) > limit,
+    }
 
 
 # ── PUT /orgs/me/slack ────────────────────────────────────
@@ -162,13 +282,8 @@ def update_slack_webhook(
         if not send_slack_notification(url, "CIS Audit is connected. Scan results will appear in this channel."):
             raise HTTPException(status_code=400, detail="Slack did not accept a test message. Check that the webhook is still active.")
 
-    org = db.query(Organization).filter(Organization.id == current_user.org_id).first()
-    settings = dict(org.settings or {})
-    settings.pop("slack_webhook", None)
-    if url:
-        settings["slack_webhook"] = url
-    org.settings = settings  # a new dict, because in-place changes to a JSON column are not saved
-    _audit(db, action="org.slack_updated", resource_type="org", org_id=org.id, user_id=current_user.id, request=request)
+    _change_setting(db, current_user, "slack_webhook", url or None)
+    _audit(db, action="org.slack_connected" if url else "org.slack_disconnected", resource_type="org", org_id=current_user.org_id, user_id=current_user.id, request=request)
     db.commit()
     return {"message": "Slack connected" if url else "Slack disconnected", "slack_connected": bool(url)}
 
@@ -177,6 +292,7 @@ def update_slack_webhook(
 @router.post("/invite")
 def invite_member(
     body: InviteRequest,
+    request: Request,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -237,6 +353,7 @@ def invite_member(
         expires_at = datetime.utcnow() + timedelta(hours=INVITE_TTL_HOURS),
     )
     db.add(invite)
+    _audit(db, action="org.member_invited", resource_type="invite", org_id=org.id, user_id=current_user.id, request=request, details={"name": email, "role": role})
     db.commit()
 
     invite_url = f"{FRONTEND_URL}/invite/{token}"
@@ -285,6 +402,7 @@ def get_invite_info(token: str, db: Session = Depends(get_db)):
 class AcceptInviteRequest(BaseModel):
     full_name: str = Field(default="", max_length=120)
     password: str = Field(max_length=200)
+    code: str = Field(default="", max_length=40)  # for existing accounts with two-factor
 
 
 @router.post("/invite/{token}/accept")
@@ -293,12 +411,14 @@ def accept_invite(
     body: AcceptInviteRequest,
     request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """
     Accept an invite and join the org.
     Someone who already has an account must prove it with their password: whoever sent the
     invite can also see its link, so the link alone must not open an existing account.
+    With two-factor the answer is {"two_factor_required": true} until a code is sent as well.
     Otherwise a new user is created with the provided password.
     """
     enforce_rate_limit(request, "invite-accept", limit=10, subject=token)
@@ -336,10 +456,16 @@ def accept_invite(
         db.add(user)
         db.flush()
     else:
-        if not AuthService.verify_password(body.password, user.hashed_password):
-            raise HTTPException(status_code=401, detail="Incorrect password for your existing account")
+        user = AuthService.lock_user(db, user.id)
+        check_password(db, user, body.password, request, error="Incorrect password for your existing account")
         if not user.is_active:
             raise HTTPException(status_code=403, detail="Account is disabled")
+        if user.two_factor_enabled:
+            if not body.code:
+                db.commit()
+                return {"two_factor_required": True}
+            check_two_factor(db, user, body.code, request, background_tasks)
+        user.failed_login_attempts = 0
         # Sessions opened in the previous organization must not carry over.
         AuthService.revoke_user_sessions(db, user.id, "organization_changed")
         user.org_id = org.id
@@ -361,7 +487,7 @@ def accept_invite(
 
     return {
         "access_token": access_token,
-        "refresh_token": refresh_token,
+        "refresh_token": _refresh_token_for_body(request, refresh_token),
         "token_type":   "bearer",
         "org_name":     org.name,
         "role":         normalize_role(user.role),
@@ -445,15 +571,47 @@ def change_member_role(
     if user and user.org_id == current_user.org_id:
         user.role = role
 
-    _audit(db, action="org.role_changed", resource_type="user", org_id=current_user.org_id, user_id=current_user.id, resource_id=user_id, request=request)
+    _audit(db, action="org.role_changed", resource_type="user", org_id=current_user.org_id, user_id=current_user.id, resource_id=user_id, request=request, details={"role": role})
     db.commit()
     return {"message": f"Role updated to {role}"}
+
+
+# ── DELETE /orgs/members/:user_id/two-factor ─────────────
+@router.delete("/members/{user_id}/two-factor")
+def reset_member_two_factor(
+    user_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Help a member who lost both their phone and their recovery codes."""
+    if current_user.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only owners and admins can reset two-factor sign-in")
+    if user_id == current_user.id:
+        raise HTTPException(status_code=400, detail="Turn off your own two-factor sign-in under Your account")
+
+    user = AuthService.lock_user(db, user_id)
+    if not user or user.org_id != current_user.org_id:
+        raise HTTPException(status_code=404, detail="Member not found")
+    if user.role in ("owner", "admin") and current_user.role != "owner":
+        raise HTTPException(status_code=403, detail="Only the owner can reset two-factor sign-in of an admin or owner")
+    if not user.two_factor_enabled:
+        raise HTTPException(status_code=400, detail="This member does not use two-factor sign-in")
+
+    two_factor_service.disable(db, user)
+    AuthService.revoke_user_sessions(db, user.id, "two_factor_reset")
+    _audit(db, action="auth.two_factor_reset", resource_type="user", org_id=current_user.org_id, user_id=current_user.id, resource_id=user.id, request=request)
+    db.commit()
+    background_tasks.add_task(send_security_notice, user.email, "Two-factor sign-in was reset", f"{current_user.email} reset it. Sign in with your password, then set it up again in Settings.")
+    return {"message": "Two-factor sign-in was reset"}
 
 
 # ── DELETE /orgs/invite/:invite_id ───────────────────────
 @router.delete("/invite/{invite_id}")
 def revoke_invite(
     invite_id: str,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -469,6 +627,7 @@ def revoke_invite(
     if not invite:
         raise HTTPException(status_code=404, detail="Invite not found")
 
+    _audit(db, action="org.invite_revoked", resource_type="invite", org_id=current_user.org_id, user_id=current_user.id, request=request, details={"name": invite.email})
     db.delete(invite)
     db.commit()
     return {"message": "Invite revoked"}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Download, Loader2 } from 'lucide-react'
 import CopyField from '../components/CopyField'
-import { Button, Load, Notice, PageHeader } from '../components/ui'
+import { Button, Load, Notice, PageHeader, Segments } from '../components/ui'
 import { apiOrigin, createScannerToken, get, publicUrl } from '../api'
 import { clearCache } from '../api/cache'
 import { useAction } from '../hooks/useAction'
@@ -15,9 +15,9 @@ const SYSTEMS = [['windows', 'Windows'], ['linux', 'Linux']]
 
 function Step({ number, title, children }) {
   return (
-    <li className="grid grid-cols-[2rem_1fr] gap-x-4 border-b border-line px-5 py-6 last:border-0">
-      <span className="num flex h-8 w-8 items-center justify-center rounded-full bg-accent text-sm font-semibold text-accent-ink" aria-hidden>{number}</span>
-      <div className="min-w-0 space-y-3"><h2 className="mt-0.5">{title}</h2>{children}</div>
+    <li className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3 border-t border-line py-7">
+      <span className="num text-lg font-semibold leading-6 text-soft" aria-hidden>{number}</span>
+      <div className="max-w-2xl space-y-3"><h2>{title}</h2>{children}</div>
     </li>
   )
 }
@@ -68,20 +68,15 @@ export default function QuickScan() {
   return (
     <>
       <PageHeader title="Scan a device">
-        The scanner reads security settings, uploads the results to your organization, and changes nothing on the device. It takes about a minute.
+        The scanner reads security settings and uploads the results. It changes nothing on the device and takes about a minute.
       </PageHeader>
       <Load from={info}>
         {downloads => {
           const exe = system === 'windows' && downloads.windows.available
           return (
             <>
-              <div role="group" aria-label="Operating system" className="mb-4 flex w-fit rounded-md border border-line bg-panel p-1">
-                {SYSTEMS.map(([key, label]) => (
-                  <button key={key} onClick={() => setSystem(key)} aria-pressed={system === key}
-                    className={`rounded px-4 py-1.5 text-sm font-medium ${system === key ? 'bg-accent text-accent-ink' : 'text-soft hover:text-ink'}`}>{label}</button>
-                ))}
-              </div>
-              <ol className="panel max-w-3xl">
+              <Segments label="Operating system" className="mb-8" options={SYSTEMS} value={system} onChange={setSystem} />
+              <ol>
                 <Step number={1} title="Download the scanner on the device you want to check">
                   {exe ? (
                     <>

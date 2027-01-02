@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import AuthPage from '../components/AuthPage'
 import NewPassword from '../components/NewPassword'
+import SignInCode from '../components/SignInCode'
 import { Button, Field, Notice } from '../components/ui'
 import { acceptInvite, errorMessage } from '../api'
 import { useAction } from '../hooks/useAction'
@@ -16,9 +17,13 @@ export default function InviteAccept() {
   const invite = useApi(`/orgs/invite/${token}`)
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
+  const [needsCode, setNeedsCode] = useState(false)
+  const [code, setCode] = useState('')
   const submit = useAction(async event => {
     event.preventDefault()
-    await signIn(await acceptInvite(token, { full_name: name.trim(), password }))
+    const answer = await acceptInvite(token, { full_name: name.trim(), password, code })
+    if (answer.two_factor_required) return setNeedsCode(true)
+    await signIn(answer)
     navigate('/dashboard', { replace: true })
   })
 
@@ -38,7 +43,7 @@ export default function InviteAccept() {
       <form onSubmit={submit.run} className="space-y-5">
         <Notice kind="error">{submit.error}</Notice>
         <Field label="Email" type="email" autoComplete="username" readOnly value={email} />
-        {has_account ? (
+        {needsCode ? <SignInCode value={code} onChange={setCode} /> : has_account ? (
           <Field label="Password" type="password" autoComplete="current-password" required autoFocus value={password}
             hint="You already have an account with this email. Enter its password to join." onChange={event => setPassword(event.target.value)} />
         ) : (

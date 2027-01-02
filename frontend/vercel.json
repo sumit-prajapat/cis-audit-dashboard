@@ -1,5 +1,9 @@
 {
-  "rewrites": [{ "source": "/((?!assets/).*)", "destination": "/index.html" }],
+  "rewrites": [
+    { "source": "/auth/:path*", "destination": "https://cis-audit-api.onrender.com/auth/:path*" },
+    { "source": "/orgs/:path*", "destination": "https://cis-audit-api.onrender.com/orgs/:path*" },
+    { "source": "/((?!assets/).*)", "destination": "/index.html" }
+  ],
   "headers": [
     {
       "source": "/(.*)",

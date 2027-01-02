@@ -12,13 +12,13 @@ import os
 import stripe
 from fastapi import APIRouter, Depends, HTTPException, Request, Header
 from fastapi.responses import JSONResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 from datetime import datetime
 
 from config_env import FRONTEND_URL, IS_DEV
 from database import get_db
 from models import Organization, User, PLANS
-from routes.auth import get_current_user
+from routes.auth import _audit, get_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +265,8 @@ def _period_end(subscription) -> datetime | None:
 
 
 def _apply_plan(org: Organization, plan: str) -> None:
+    if org.plan != plan:
+        _audit(object_session(org), action="billing.plan_changed", resource_type="org", org_id=org.id, details={"name": PLANS[plan]["label"]})
     org.plan = plan
     org.device_limit = PLANS[plan]["device_limit"]
 

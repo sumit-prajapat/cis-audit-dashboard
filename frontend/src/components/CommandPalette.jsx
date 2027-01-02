@@ -47,8 +47,8 @@ export default function CommandPalette({ pages }) {
       <ul id="palette-list" role="listbox" aria-label="Pages" className="mt-3 max-h-72 overflow-y-auto">
         {matches.map((page, index) => (
           <li key={page.to} id={`palette-${index}`} role="option" aria-selected={index === selected} onClick={() => go(page)}
-            className={`flex cursor-pointer items-center gap-3 rounded-md px-3 py-2.5 ${index === selected ? 'bg-accent/15' : 'hover:bg-sunken'}`}>
-            <page.icon size={17} className="text-soft" aria-hidden />{page.label}
+            className={`cursor-pointer rounded px-3 py-2 ${index === selected ? 'bg-line/70' : 'hover:bg-line/40'}`}>
+            {page.label}
           </li>
         ))}
       </ul>

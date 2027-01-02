@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { formatDate } from '../lib/format'
 
-const HEIGHT = 220
-const PAD = { top: 16, right: 48, bottom: 28, left: 46 }
-const TICKS = [0, 25, 50, 75, 100]
+const HEIGHT = 260
+const PAD = { top: 12, right: 44, bottom: 28, left: 42 }
+const TICKS = [0, 50, 100]
 
 /** One percentage over time. `points` is [{date, value, note}]. A null value leaves a gap. */
 export default function TrendChart({ points, label }) {
@@ -63,15 +63,15 @@ export default function TrendChart({ points, label }) {
                 {new Date(point.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })}
               </text>
             ))}
-            {known.length > 1 && <path d={`${line}L${x(last)},${y(0)}L${x(known[0])},${y(0)}Z`} className="fill-accent/10" />}
+            {known.length > 1 && <path d={`${line}L${x(last)},${y(0)}L${x(known[0])},${y(0)}Z`} className="fill-accent/[0.07]" />}
             <path d={line} className="stroke-accent" fill="none" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
             {active && <line x1={x(active)} x2={x(active)} y1={PAD.top} y2={y(0)} className="stroke-soft" />}
-            <circle cx={x(active || last)} cy={y((active || last).value)} r="5" strokeWidth="2" className="fill-accent stroke-panel" />
+            <circle cx={x(active || last)} cy={y((active || last).value)} r="5" strokeWidth="2" className="fill-accent stroke-page" />
             {!active && <text x={x(last) + 10} y={y(last.value)} dy="0.35em" className="num fill-ink text-sm font-semibold">{Math.round(last.value)}%</text>}
           </svg>
         )}
         {active && (
-          <div className="pointer-events-none absolute top-1 z-10 w-44 rounded-md border border-line bg-panel px-3 py-2 text-sm shadow-md"
+          <div className="pointer-events-none absolute top-1 z-10 w-44 rounded-md border border-line bg-panel px-3 py-2 text-sm shadow-md shadow-black/5"
             style={{ left: Math.min(Math.max(0, x(active) + 12), Math.max(0, width - 180)), ...(x(active) + 190 > width && { left: Math.max(0, x(active) - 188) }) }}>
             <div className="num font-semibold">{Math.round(active.value)}%</div>
             <div className="text-soft">{formatDate(active.date)}</div>

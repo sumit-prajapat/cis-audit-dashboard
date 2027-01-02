@@ -3,7 +3,7 @@ from datetime import datetime
 from io import BytesIO
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Device, Report, Scan, ScanCheck
 from pdf_generator import generate_pdf_report
-from routes.auth import get_current_user
+from routes.auth import _audit, get_current_user
 
 router = APIRouter()
 
@@ -100,6 +100,7 @@ def list_reports(
 @router.post("/reports")
 def create_report(
     body: ReportCreateRequest,
+    request: Request,
     current_user = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -126,6 +127,7 @@ def create_report(
         file_path=f"scan://{scan.id}",
     )
     db.add(report)
+    _audit(db, action="report.created", resource_type="report", org_id=current_user.org_id, user_id=current_user.id, request=request, details={"name": body.title})
     db.commit()
     db.refresh(report)
 

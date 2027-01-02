@@ -1,19 +1,12 @@
 """
-Export Service - Generate CSV, Excel, and PDF reports
+Export Service - CSV and Excel files
 """
 import csv
 import io
 from datetime import datetime
 from typing import List, Dict, Any
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill, Alignment
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.units import inch
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
-from xml.sax.saxutils import escape
-from reportlab.lib.enums import TA_CENTER
+from openpyxl.styles import Font
 
 
 def spreadsheet_safe(value: Any) -> Any:
@@ -46,17 +39,11 @@ class ExportService:
         ws = wb.active
         ws.title = sheet_name
         
-        # Style definitions
-        header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
-        header_font = Font(bold=True, color="FFFFFF", size=12)
-        
         # Add headers
         headers = headers or (list(data[0].keys()) if data else [])
         for col_idx, header in enumerate(headers, 1):
             cell = ws.cell(row=1, column=col_idx, value=header.replace('_', ' ').title())
-            cell.fill = header_fill
-            cell.font = header_font
-            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.font = Font(bold=True)
         
         # Add data
         for row_idx, row_data in enumerate(data, 2):
@@ -74,155 +61,14 @@ class ExportService:
             adjusted_width = min(max_length + 2, 50)
             ws.column_dimensions[column_letter].width = adjusted_width
         
+        ws.freeze_panes = "A2"  # the header stays in view
+        ws.auto_filter.ref = ws.dimensions
+
         # Save to bytes
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
         return output
-    
-    @staticmethod
-    def generate_scan_report_pdf(scan_data: Dict[str, Any], org_name: str) -> io.BytesIO:
-        """Generate PDF report for scan results"""
-        buffer = io.BytesIO()
-        doc = SimpleDocTemplate(buffer, pagesize=letter, topMargin=0.5*inch, bottomMargin=0.5*inch)
-        story = []
-        styles = getSampleStyleSheet()
-        
-        # Custom styles
-        title_style = ParagraphStyle(
-            'CustomTitle',
-            parent=styles['Heading1'],
-            fontSize=24,
-            textColor=colors.HexColor('#1e40af'),
-            spaceAfter=30,
-            alignment=TA_CENTER
-        )
-        
-        heading_style = ParagraphStyle(
-            'CustomHeading',
-            parent=styles['Heading2'],
-            fontSize=16,
-            textColor=colors.HexColor('#1e40af'),
-            spaceAfter=12,
-            spaceBefore=12
-        )
-        
-        # Title
-        story.append(Paragraph("Security Compliance Report", title_style))
-        story.append(Paragraph(f"<b>{escape(org_name)}</b>", styles['Normal']))
-        story.append(Spacer(1, 0.3*inch))
-        
-        # Report metadata
-        metadata = [
-            ['Report Date:', datetime.now().strftime("%B %d, %Y %H:%M")],
-            ['Scan ID:', scan_data.get('id', 'N/A')],
-            ['Device:', scan_data.get('device_hostname', 'N/A')],
-            ['OS Type:', scan_data.get('device_os_type', 'N/A')],
-        ]
-        
-        metadata_table = Table(metadata, colWidths=[2*inch, 4*inch])
-        metadata_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#f3f4f6')),
-            ('TEXTCOLOR', (0, 0), (-1, -1), colors.black),
-            ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-            ('FONTNAME', (0, 0), (0, -1), 'Helvetica-Bold'),
-            ('FONTSIZE', (0, 0), (-1, -1), 10),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
-            ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
-        ]))
-        
-        story.append(metadata_table)
-        story.append(Spacer(1, 0.3*inch))
-        
-        # Summary section
-        story.append(Paragraph("Executive Summary", heading_style))
-        
-        summary_data = [
-            ['Metric', 'Value'],
-            ['Compliance Score', f"{scan_data.get('compliance_score', 0)}%"],
-            ['Total Checks', str(scan_data.get('total_checks', 0))],
-            ['Passed', str(scan_data.get('passed_checks', 0))],
-            ['Failed', str(scan_data.get('failed_checks', 0))],
-            ['Warnings', str(scan_data.get('warned_checks', 0))],
-        ]
-        
-        summary_table = Table(summary_data, colWidths=[3*inch, 3*inch])
-        summary_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1e40af')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('FONTSIZE', (0, 0), (-1, -1), 11),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 12),
-            ('TOPPADDING', (0, 0), (-1, -1), 12),
-            ('GRID', (0, 0), (-1, -1), 1, colors.black),
-            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f9fafb')]),
-        ]))
-        
-        story.append(summary_table)
-        story.append(Spacer(1, 0.3*inch))
-        
-        # Findings severity
-        story.append(Paragraph("Findings by Severity", heading_style))
-        
-        severity_data = [
-            ['Severity', 'Count'],
-            ['Critical', str(scan_data.get('critical_count', 0))],
-            ['High', str(scan_data.get('high_count', 0))],
-            ['Medium', str(scan_data.get('medium_count', 0))],
-            ['Low', str(scan_data.get('low_count', 0))],
-        ]
-        
-        severity_table = Table(severity_data, colWidths=[3*inch, 3*inch])
-        severity_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#dc2626')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('FONTSIZE', (0, 0), (-1, -1), 11),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 12),
-            ('TOPPADDING', (0, 0), (-1, -1), 12),
-            ('GRID', (0, 0), (-1, -1), 1, colors.black),
-            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#fee2e2')]),
-        ]))
-        
-        story.append(severity_table)
-        story.append(Spacer(1, 0.3*inch))
-        
-        # Check details (if provided)
-        if 'checks' in scan_data and scan_data['checks']:
-            story.append(PageBreak())
-            story.append(Paragraph("Detailed Check Results", heading_style))
-            
-            checks_data = [['Check ID', 'Title', 'Status', 'Severity']]
-            
-            for check in scan_data['checks']:
-                checks_data.append([
-                    check.get('check_id', '')[:15],
-                    check.get('title', '')[:40],
-                    check.get('status', ''),
-                    check.get('severity', '')
-                ])
-            
-            checks_table = Table(checks_data, colWidths=[1*inch, 3*inch, 1*inch, 1*inch], repeatRows=1)
-            checks_table.setStyle(TableStyle([
-                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1e40af')),
-                ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-                ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-                ('FONTSIZE', (0, 0), (-1, -1), 9),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
-                ('TOPPADDING', (0, 0), (-1, -1), 8),
-                ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
-                ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f9fafb')]),
-            ]))
-            
-            story.append(checks_table)
-        
-        # Build PDF
-        doc.build(story)
-        buffer.seek(0)
-        return buffer
     
     @staticmethod
     def generate_compliance_report_csv(scans: List[Dict[str, Any]]) -> io.StringIO:

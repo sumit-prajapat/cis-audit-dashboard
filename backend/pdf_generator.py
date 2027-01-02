@@ -17,16 +17,15 @@ from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from reportlab.platypus.flowables import Flowable
 
-INK = colors.HexColor("#14232B")
-MUTED = colors.HexColor("#55666F")
-RULE = colors.HexColor("#D5DDE1")
-SHADE = colors.HexColor("#F1F4F6")
-ACCENT = colors.HexColor("#0E5E7E")
+INK = colors.HexColor("#1B1D1F")
+MUTED = colors.HexColor("#585D61")
+RULE = colors.HexColor("#D9DCD8")
+SHADE = colors.HexColor("#F1F2F0")
 
 STATUS = {
-    "PASS": ("Pass", colors.HexColor("#1B7A4B")),
-    "FAIL": ("Fail", colors.HexColor("#B3261E")),
-    "WARN": ("Warning", colors.HexColor("#8A5A00")),
+    "PASS": ("Pass", colors.HexColor("#1E6A42")),
+    "FAIL": ("Fail", colors.HexColor("#B22818")),
+    "WARN": ("Warning", colors.HexColor("#805000")),
     "SKIP": ("Skipped", MUTED),
 }
 SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"]
@@ -115,7 +114,9 @@ def _summary(scan, results) -> list:
 
 
 def _device_table(scan, device) -> Table:
-    system = " ".join(part for part in ((device.os_type or "").capitalize(), device.os_version) if part)
+    system = device.os_version or (device.os_type or "").capitalize()
+    if device.os_type == "windows" and device.os_version:  # Linux versions already name the system
+        system = f"Windows {device.os_version}"
     rows = [
         ("Device", device.hostname),
         ("Operating system", system),
@@ -224,16 +225,14 @@ def generate_pdf_report(scan, device, results) -> bytes:
         canvas.saveState()
         canvas.setFont("Helvetica", 8)
         canvas.setFillColor(MUTED)
-        canvas.drawString(MARGIN, 11 * mm, f"{device.hostname}. Generated {generated} by CIS Audit Dashboard.")
+        canvas.drawString(MARGIN, 11 * mm, f"{device.hostname}. Generated {generated} by CIS Audit.")
         canvas.drawRightString(A4[0] - MARGIN, 11 * mm, f"Page {doc.page}")
-        canvas.setFillColor(ACCENT)
-        canvas.rect(0, A4[1] - 4, A4[0], 4, fill=1, stroke=0)
         canvas.restoreState()
 
     buffer = BytesIO()
     # Page frames add 6 points of padding on each side.
     SimpleDocTemplate(
         buffer, pagesize=A4, leftMargin=MARGIN - 6, rightMargin=MARGIN - 6, topMargin=18 * mm, bottomMargin=20 * mm,
-        title=f"Security configuration audit: {device.hostname}", author="CIS Audit Dashboard",
+        title=f"Security configuration audit: {device.hostname}", author="CIS Audit",
     ).build(story, onFirstPage=draw_footer, onLaterPages=draw_footer)
     return buffer.getvalue()
